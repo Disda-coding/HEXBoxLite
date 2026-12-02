@@ -1,0 +1,1132 @@
+//! 轮询识别状态机与叠加层管理。
+use crate::capture::{self, RgbImage};
+use crate::config::Settings;
+use crate::matcher::{match_augment, plausible_text};
+use crate::ocr::OcrEngine;
+use crate::preprocess::preprocess;
+use crate::recommender::{self, Recommendation};
+use crate::Shared;
+use anyhow::Result;
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
+
+pub struct Engine {
+    pub enabled: bool,
+    pub overlay_visible: bool,
+    pub hidden_until: Option<Instant>,
+    pub last_sig: Option<u64>,
+    pub last_tick: Option<Instant>,
+    pub miss_count: u8,
+    pub round: u32,
+    pub in_round: bool,
+    pub last_triple: Option<Vec<Option<usize>>>,
+    pub detected_hero: Option<(u64, String)>,
+    pub hero_source: String,
+    pub phase: String,
+    pub last_raw: Vec<String>,
+    pub last_ocr_ms: f64,
+    pub status: String,
+    pub last_rec: Option<Recommendation>,
+    pub lcu: Option<crate::lcu::Lcu>,
+    pub last_hero_poll: Option<Instant>,
+    /// 上一次生效的叠加层几何 (x, y, w, h)：只有变化时才重新定位，避免每帧重排闪烁
+    pub shown_geom: Option<(i32, i32, u32, u32)>,
+    /// 上一次推送的候选签名：内容没变就不重复 emit
+    pub last_payload: Option<u64>,
+    /// 是否处于「选人界面英雄列表」模式
+    pub hero_mode: bool,
+    /// 英雄列表内容签名与窗口几何，用于去重防闪烁
+    pub hero_sig: Option<u64>,
+    pub hero_geom: Option<(i32, i32, u32, u32)>,
+    /// 正在后台抓出装的英雄 id（防止重复请求）
+    pub items_pending: Option<u64>,
+    /// 连续「像三选一但没认出符文」的次数
+    pub weak_count: u8,
+    /// 左上角出装窗：上一次的几何与内容签名、上次同步时间
+    pub gear_geom: Option<(i32, i32, u32, u32)>,
+    pub gear_sig: Option<u64>,
+    pub last_gear_sync: Option<Instant>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            overlay_visible: true,
+            hidden_until: None,
+            last_sig: None,
+            last_tick: None,
+            miss_count: 0,
+            round: 0,
+            in_round: false,
+            last_triple: None,
+            detected_hero: None,
+            hero_source: String::new(),
+            phase: String::new(),
+            last_raw: vec![],
+            last_ocr_ms: 0.0,
+            status: "等待中".into(),
+            last_rec: None,
+            lcu: None,
+            last_hero_poll: None,
+            shown_geom: None,
+            last_payload: None,
+            hero_mode: false,
+            hero_sig: None,
+            hero_geom: None,
+            items_pending: None,
+            weak_count: 0,
+            gear_geom: None,
+            gear_sig: None,
+            last_gear_sync: None,
+        }
+    }
+}
+
+pub fn create_overlay(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+        .title("HexLite Overlay")
+        .inner_size(1200.0, 130.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .shadow(false)
+        .build()?;
+    win.set_ignore_cursor_events(true)?;
+    Ok(())
+}
+
+fn overlay(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("overlay")
+}
+
+/// 左上角出装窗：独立小窗，贴游戏客户区左上角，和对齐三卡的叠加层互不影响
+pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    let win = WebviewWindowBuilder::new(app, "gear", WebviewUrl::App("gear.html".into()))
+        .title("HexLite Gear")
+        .inner_size(360.0, 240.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .shadow(false)
+        .build()?;
+    win.set_ignore_cursor_events(true)?;
+    Ok(())
+}
+
+fn gear_win(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("gear")
+}
+
+fn hide_gear(app: &tauri::AppHandle) {
+    if let Some(w) = gear_win(app) {
+        let _ = w.hide();
+    }
+    let state = app.state::<Shared>();
+    {
+        let mut e = state.engine.lock().unwrap();
+        e.gear_geom = None;
+    }
+}
+
+/// 定位出装窗：游戏客户区左上角，往下让开顶部击杀条
+fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_scale: f64) -> tauri::Result<()> {
+    let Some(win) = gear_win(app) else { return Ok(()) };
+    let s = game_scale;
+    let x = ox + (14.0 * s).round() as i32;
+    let y = oy + (96.0 * s).round() as i32;
+    let w = (400.0 * s).round() as u32;
+    let h = (250.0 * s).round() as u32;
+    let geom = (x, y, w, h);
+    {
+        let state = app.state::<Shared>();
+        let e = state.engine.lock().unwrap();
+        if e.gear_geom == Some(geom) && win.is_visible().unwrap_or(false) {
+            return Ok(());
+        }
+    }
+    win.set_size(tauri::PhysicalSize::new(w, h))?;
+    win.set_position(tauri::PhysicalPosition::new(x, y))?;
+    win.set_always_on_top(true)?;
+    win.set_ignore_cursor_events(true)?;
+    if !win.is_visible().unwrap_or(false) {
+        win.show()?;
+    }
+    {
+        let st = app.state::<Shared>();
+        let mut e = st.engine.lock().unwrap();
+        e.gear_geom = Some(geom);
+    }
+    Ok(())
+}
+
+/// 组装当前英雄的出装并推给左上角窗口（内容没变就不重复推）
+fn push_gear(app: &tauri::AppHandle, hero: u64) {
+    let state = app.state::<Shared>();
+    let Some(cat) = state.catalog.lock().unwrap().clone() else { return };
+
+    let (resg, mut hex) = cat.top_items(hero, 6);
+    if hex.is_empty() {
+        if let Some(mut cached) = crate::datasource::cached_hero_items(hero, &cat.meta.patch) {
+            cached.sort_by(|a, b| {
+                b.score.unwrap_or(0.0).partial_cmp(&a.score.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            hex = cached.into_iter().take(6).map(|s| (cat.item_name(s.id), s)).collect();
+        }
+    }
+    let order = cat.best_order(hero);
+    let orders = cat.top_orders(hero, 4);
+    let (cname, cwr, ctier) = cat
+        .champ_by_id
+        .get(&hero)
+        .map(|&i| (cat.champions[i].name.clone(), cat.champions[i].wr, cat.champions[i].tier.clone()))
+        .unwrap_or((cat.champion_name(hero), 0.5, None));
+
+    // 内容签名：英雄 + 两平台榜单首件 + 路线
+    let mut sig: u64 = 0xcbf29ce484222325;
+    let mut feed = |v: u64| {
+        sig ^= v;
+        sig = sig.wrapping_mul(0x100000001b3);
+    };
+    feed(hero);
+    feed((cwr * 10000.0).round() as u64);
+    for (_, s) in resg.iter().chain(hex.iter()) {
+        feed(s.id as u64);
+        feed((s.wr * 10000.0).round() as u64);
+    }
+    if let Some((_, o)) = &order {
+        feed((o.wr * 10000.0).round() as u64);
+    }
+    for (_, o) in &orders {
+        feed(o.games);
+        feed((o.wr * 10000.0).round() as u64);
+    }
+    {
+        let mut e = state.engine.lock().unwrap();
+        if e.gear_sig == Some(sig) {
+            return;
+        }
+        e.gear_sig = Some(sig);
+    }
+
+    let item = |(name, s): &(String, crate::catalog::ItemStat)| {
+        serde_json::json!({
+            "name": name, "wr": s.wr, "games": s.games, "pr": s.pr,
+            "score": s.score, "delta": s.delta
+        })
+    };
+    let route = |(names, o): (Vec<String>, crate::catalog::ItemOrder)| {
+        serde_json::json!({ "names": names, "wr": o.wr, "games": o.games, "pr": o.pr })
+    };
+    let payload = serde_json::json!({
+        "hero": { "id": hero, "name": cname, "wr": cwr, "tier": ctier },
+        "resg": resg.iter().map(item).collect::<Vec<_>>(),
+        "hex": hex.iter().take(5).map(item).collect::<Vec<_>>(),
+        "order": order.map(route),
+        "orders": orders.into_iter().map(route).collect::<Vec<_>>(),
+    });
+    let _ = app.emit_to("gear", "gear-update", payload);
+}
+
+/// 每 500ms：知道当前英雄就把出装推到左上角，否则收起
+pub fn sync_gear(app: &tauri::AppHandle) {
+    let state = app.state::<Shared>();
+    let s = state.settings.lock().unwrap().clone();
+    {
+        let mut e = state.engine.lock().unwrap();
+        if !e.overlay_visible {
+            drop(e);
+            hide_gear(app);
+            return;
+        }
+        if let Some(t) = e.last_gear_sync {
+            if t.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+        }
+        e.last_gear_sync = Some(Instant::now());
+    }
+    let (hero, source) = {
+        let e = state.engine.lock().unwrap();
+        (s.manual_hero_id.or(e.detected_hero.as_ref().map(|h| h.0)), e.hero_source.clone())
+    };
+    let Some(h) = hero else {
+        hide_gear(app);
+        return;
+    };
+    // 没手选、也不是真在对局里认出来的英雄，就把窗口收起来，别浮在桌面上
+    if s.manual_hero_id.is_none() && !(source == "live" || source == "lcu") {
+        hide_gear(app);
+        return;
+    }
+    ensure_hero_items(app, h);
+    push_gear(app, h);
+    let (ox, oy, gs) = resolve_origin(app, &s);
+    if let Err(err) = show_gear_at(app, ox, oy, gs) {
+        log::warn!("显示出装窗失败: {}", err);
+    }
+}
+
+// ---------------- 坐标 ----------------
+
+/// 返回（原点 x, y）与缩放（基于游戏渲染高度 / 1080）
+fn resolve_origin(app: &tauri::AppHandle, s: &Settings) -> (i32, i32, f64) {
+    if let Some((x, y, w, h)) = capture::game_client_rect() {
+        let scale = h as f64 / 1080.0;
+        if (w as f64 / h as f64 - 16.0 / 9.0).abs() < 0.05 {
+            return (x, y, scale);
+        }
+    }
+    let (x, y) = app
+        .available_monitors()
+        .ok()
+        .and_then(|m| m.get(s.monitor_index).cloned())
+        .map(|m| {
+            let p = m.position();
+            (p.x, p.y)
+        })
+        .unwrap_or((0, 0));
+    (x, y, s.game_height as f64 / 1080.0)
+}
+
+// ---------------- 识别流程 ----------------
+
+struct Crop {
+    img: RgbImage,
+    mean: f32,
+    std: f32,
+    /// 亮金色像素占比（符文名的字色）
+    gold: f32,
+}
+
+fn analyze(img: &RgbImage) -> Crop {
+    let n = (img.width * img.height) as usize;
+    let mut sum = 0f32;
+    let mut sq = 0f32;
+    let mut gold = 0usize;
+    for p in img.data.chunks_exact(3) {
+        let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
+        let gray = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+        let gray = gray as f32;
+        sum += gray;
+        sq += gray * gray;
+        // 金色文字：足够亮、且红绿明显高于蓝
+        let v = r.max(g).max(b);
+        if v >= 150.0 && r >= g && r - b >= 30.0 && g - b >= 12.0 {
+            gold += 1;
+        }
+    }
+    let mean = sum / n as f32;
+    let var = (sq / n as f32 - mean * mean).max(0.0);
+    Crop { img: img.clone(), mean, std: var.sqrt(), gold: gold as f32 / n as f32 }
+}
+
+/// 是否像"三选一"界面：三块区域里至少两块含一定比例的亮金色文字
+/// （允许其中一张被遮挡或过渡动画中偏暗；最终还要 matched>=2 才显示，误报有二次拦截）
+fn looks_like_offer(crops: &[Crop]) -> bool {
+    if crops.len() != 3 {
+        return false;
+    }
+    let hits = crops
+        .iter()
+        .filter(|c| c.std > 8.0 && c.gold > 0.002 && c.gold < 0.5)
+        .count();
+    hits >= 2
+}
+
+fn signature(crops: &[Crop]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for c in crops {
+        let w = c.img.width as usize;
+        let hgt = c.img.height as usize;
+        for y in (0..hgt).step_by(4) {
+            for x in (0..w).step_by(4) {
+                let i = (y * w + x) * 3;
+                let p = &c.img.data[i..i + 3];
+                let v = ((p[0] as u64 * 299 + p[1] as u64 * 587 + p[2] as u64 * 114) / 1000) as u64;
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    h
+}
+
+/// 执行一次识别周期（受轮询间隔节流）
+pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
+    let state = app.state::<Shared>();
+    let s = state.settings.lock().unwrap().clone();
+    let mut e = state.engine.lock().unwrap();
+    if !e.enabled {
+        return None;
+    }
+    if let Some(t) = e.last_tick {
+        if t.elapsed() < Duration::from_millis(s.poll_interval_ms.min(2000)) {
+            return None;
+        }
+    }
+    e.last_tick = Some(Instant::now());
+    drop(e);
+
+    // 游戏不在前台就停手：否则会把桌面上的窗口文字当成三选一
+    if !capture::game_active() {
+        let vis = {
+            let mut e = state.engine.lock().unwrap();
+            e.in_round = false;
+            e.last_sig = None;
+            e.last_triple = None;
+            e.status = "等游戏窗口…".into();
+            e.overlay_visible
+        };
+        if vis {
+            let _ = hide(app);
+        }
+        return None;
+    }
+
+    run_cycle(app, &state, &s, false)
+}
+
+/// 立即执行一次识别（忽略节流与帧缓存）
+pub fn force_tick(app: &tauri::AppHandle) -> Result<Recommendation> {
+    if capture::game_window().is_none() {
+        return Err(anyhow::anyhow!("游戏窗口没开，先开一局"));
+    }
+    let state = app.state::<Shared>();
+    let s = state.settings.lock().unwrap().clone();
+    state.engine.lock().unwrap().last_sig = None;
+    state.engine.lock().unwrap().last_triple = None;
+    run_cycle(app, &state, &s, true).ok_or_else(|| anyhow::anyhow!("未检测到三选一界面（截图区域无文字特征）"))
+}
+
+fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) -> Option<Recommendation> {
+    // 临时隐藏
+    {
+        let mut e = state.engine.lock().unwrap();
+        if let Some(t) = e.hidden_until {
+            if Instant::now() < t {
+                if e.overlay_visible {
+                    let _ = hide(app);
+                }
+                return None;
+            } else {
+                e.hidden_until = None;
+            }
+        }
+    }
+
+    let (ox, oy, game_scale) = resolve_origin(app, s);
+    // custom_rects 是屏幕绝对坐标，不再叠加窗口原点
+    let custom = s.custom_rects.as_ref().map(|v| v.len() == 3).unwrap_or(false);
+    let (ax, ay) = if custom { (0, 0) } else { (ox, oy) };
+
+    // 优先用卡牌检测器自动定位三张卡（不依赖分辨率/缩放），失败再退回固定坐标
+    let mut centers: Option<Vec<(i32, i32)>> = None;
+    let mut crops: Vec<Crop> = vec![];
+    let mut detector_ran = false;
+    if s.use_detector && !custom && crate::locator::default_model().is_some() {
+        detector_ran = true;
+        match detect_crops(state, s) {
+            Ok(Some((c, cs))) => {
+                crops = c;
+                centers = Some(cs);
+            }
+            Ok(None) => {}
+            Err(err) => log::warn!("检测器定位失败，回退固定坐标: {:#}", err),
+        }
+    }
+    // 检测器能跑但没找到合规的三卡布局：说明当前不是三选一界面，别再拿固定坐标瞎截。
+    // 例外：连续 10 秒都没命中时兜底试一次固定坐标，避免检测器在某分辨率下彻底失灵。
+    let miss_now = state.engine.lock().unwrap().miss_count;
+    if crops.is_empty() && (!detector_ran || miss_now >= 40) {
+        let rects = s.augment_rects();
+        for r in &rects {
+            match capture::capture_rect(ax + r.x, ay + r.y, r.width, r.height) {
+                Ok(img) => crops.push(analyze(&img)),
+                Err(err) => {
+                    let mut e = state.engine.lock().unwrap();
+                    e.status = format!("截图失败: {}", err);
+                    return None;
+                }
+            }
+        }
+    }
+
+    if !looks_like_offer(&crops) {
+        // 不是三选一，先看看是不是选人界面（左侧 5 行英雄名）：命中 ≥3 个就展示英雄胜率
+        let n = {
+            let mut e = state.engine.lock().unwrap();
+            e.miss_count = e.miss_count.saturating_add(1);
+            e.miss_count
+        };
+        if n == 1 || n % 4 == 0 {
+            if try_hero_list(app, state, s, ox, oy, game_scale) {
+                // 命中后不要立刻重扫：间隔 3 轮（约 750ms）再看一次，降低 CPU
+                state.engine.lock().unwrap().miss_count = 3;
+                return None;
+            }
+        }
+        let mut e = state.engine.lock().unwrap();
+        if e.miss_count == 1 || e.miss_count % 40 == 0 {
+            let detail: Vec<String> = crops
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("槽{} mean={:.0} std={:.1} gold={:.4}", i, c.mean, c.std, c.gold))
+                .collect();
+            log::info!("未通过三选一判定（连续 {} 次）: {}", e.miss_count, detail.join(" | "));
+        }
+        if e.miss_count >= 8 {
+            let was_hero = e.hero_mode;
+            if e.in_round {
+                e.in_round = false;
+                e.last_triple = None;
+                e.status = "等待三选一界面…".into();
+            }
+            e.last_sig = None;
+            e.last_payload = None;
+            e.hero_sig = None;
+            e.hero_mode = false;
+            let overlay_visible = e.overlay_visible;
+            drop(e);
+            if was_hero {
+                let _ = app.emit_to("overlay", "hero-clear", ());
+            }
+            if overlay_visible {
+                let _ = hide(app);
+            }
+        }
+        return None;
+    }
+
+    // 进入三选一：退出英雄列表模式
+    {
+        let mut e = state.engine.lock().unwrap();
+        if e.hero_mode {
+            e.hero_mode = false;
+            e.hero_sig = None;
+            e.hero_geom = None;
+            drop(e);
+            let _ = app.emit_to("overlay", "hero-clear", ());
+        }
+    }
+
+    let sig = signature(&crops);
+    {
+        let mut e = state.engine.lock().unwrap();
+        e.miss_count = 0;
+        if !force && e.last_sig == Some(sig) {
+            return None;
+        }
+        e.last_sig = Some(sig);
+    }
+
+    // OCR + 匹配（在阻塞线程中执行）
+    let t0 = Instant::now();
+    let cat = state.catalog.lock().unwrap().clone();
+    let cat = match cat {
+        Some(c) => c,
+        None => {
+            state.engine.lock().unwrap().status = "无数据目录，请先更新数据".into();
+            return None;
+        }
+    };
+    let mut raws: Vec<(String, f64)> = vec![];
+    let mut slots: Vec<Option<usize>> = vec![];
+    let mut ocr_ms = 0f64;
+    {
+        let mut ocr_guard = state.ocr.lock().unwrap();
+        if ocr_guard.is_none() {
+            match load_engine() {
+                Ok(e) => *ocr_guard = Some(e),
+                Err(err) => {
+                    state.engine.lock().unwrap().status = format!("OCR 引擎加载失败: {}", err);
+                    return None;
+                }
+            }
+        }
+        let engine = ocr_guard.as_mut().unwrap();
+        for c in &crops {
+            let p = preprocess(&c.img, None);
+            match engine.recognize(&p) {
+                Ok(r) => {
+                    ocr_ms += r.elapsed_ms;
+                    let text = r.text.trim().to_string();
+                    let m = if plausible_text(&text) { match_augment(&text, r.confidence, &cat, s.match_cutoff) } else { None };
+                    raws.push((text, m.as_ref().map(|m| m.score).unwrap_or(0.0)));
+                    slots.push(m.map(|m| m.augment_index));
+                }
+                Err(err) => {
+                    raws.push((format!("<OCR错误: {}>", err), 0.0));
+                    slots.push(None);
+                }
+            }
+        }
+    }
+    let matched = slots.iter().filter(|s| s.is_some()).count();
+    let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    log::info!(
+        "识别完成 {}ms/OCR {}ms 命中 {}/3: {}",
+        total_ms as i64,
+        ocr_ms as i64,
+        matched,
+        raws.iter().map(|(t, sc)| format!("「{}」{:.0}", t, sc)).collect::<Vec<_>>().join(" | ")
+    );
+
+    // 调试输出
+    if let Some(dir) = &s.debug_dir {
+        let _ = std::fs::create_dir_all(dir);
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        for (i, c) in crops.iter().enumerate() {
+            let _ = save_rgb_png(&c.img, &dir.join(format!("crop_{}_{}.png", ts, i)));
+            let p = preprocess(&c.img, None);
+            let _ = save_gray_png(&p.gray_preview, p.width, p.height, &dir.join(format!("pre_{}_{}.png", ts, i)));
+        }
+        let _ = std::fs::write(dir.join(format!("ocr_{}.txt", ts)), format!("{:#?}", raws));
+    }
+
+    let hero = {
+        let e = state.engine.lock().unwrap();
+        s.manual_hero_id.or(e.detected_hero.as_ref().map(|h| h.0))
+    };
+    if let Some(h) = hero {
+        ensure_hero_items(app, h);
+    }
+    let mut e = state.engine.lock().unwrap();
+    if !e.in_round {
+        e.in_round = true;
+        e.round += 1;
+    }
+    let round = e.round.max(1);
+    let stage = round.min(4);
+    let opts = recommender::Options { hero_id: hero, stage, round };
+    let mut rec = recommender::recommend(&cat, slots.clone(), &opts);
+    recommender::fill_raw(&mut rec, &raws);
+    rec.elapsed_ms = total_ms;
+    rec.generated_at = format!("{}", chrono_now());
+    e.last_raw = raws.iter().map(|r| r.0.clone()).collect();
+    e.last_ocr_ms = ocr_ms;
+    e.status = format!("识别 {} / 3 · OCR {:.0}ms · 第 {} 轮", matched, ocr_ms, round);
+    e.last_rec = Some(rec.clone());
+    // 候选内容签名：三个槽位 + 轮次 + 英雄 + 分数，都没变就不重复推送（避免页面反复重绘闪烁）
+    let payload = payload_sig(&slots, round, hero, &rec);
+    let need_emit = e.last_payload != Some(payload);
+    e.last_payload = Some(payload);
+    let visible = e.overlay_visible;
+    drop(e);
+
+    // 至少要认对 2 个才认为确实是三选一界面，避免战斗画面误触发
+    if matched < 2 {
+        // 画面确实像三选一但一个都没认出来（比如刚刷新完）：连续几次就清空旧卡，别让旧结果假装有效
+        let mut e = state.engine.lock().unwrap();
+        e.weak_count = e.weak_count.saturating_add(1);
+        let weak = e.weak_count;
+        if weak == 6 {
+            e.status = "三选一识别失败，正在重试…".into();
+            e.last_payload = None;
+            e.last_sig = None;
+            drop(e);
+            let _ = app.emit_to("overlay", "overlay-clear", ());
+            log::info!("连续 6 次没认出符文，清空叠加层等待重试");
+        }
+        return None;
+    }
+    state.engine.lock().unwrap().weak_count = 0;
+
+    // 精确对齐：把三张卡的中心换算成窗口内的归一化位置（三卡不总是等距，flex 会偏）
+    let card_w = (322.0 * game_scale * s.overlay_scale).round();
+    if let Some(cs) = centers.as_deref() {
+        if cs.len() >= 3 {
+            let (c0, c2) = (cs[0].0 as f64, cs[2].0 as f64);
+            let w = c2 - c0 + card_w;
+            if w > 0.0 {
+                rec.layout = Some([
+                    (card_w / 2.0) / w,
+                    (card_w / 2.0 + (cs[1].0 as f64 - c0)) / w,
+                    (card_w / 2.0 + (c2 - c0)) / w,
+                ]);
+            }
+        }
+    }
+    if need_emit {
+        let _ = app.emit_to("overlay", "recommendations", &rec);
+    }
+    if visible {
+        if let Err(err) = show_at(app, ax, ay, game_scale, s, centers.as_deref()) {
+            log::warn!("显示叠加层失败: {}", err);
+        }
+        if need_emit {
+            let ctxt = centers
+                .as_deref()
+                .map(|cs| cs.iter().map(|c| format!("({},{})", c.0, c.1)).collect::<Vec<_>>().join(" "))
+                .unwrap_or_else(|| "固定坐标".into());
+            let lg = rec
+                .layout
+                .map(|l| format!("{:.3}/{:.3}/{:.3}", l[0], l[1], l[2]))
+                .unwrap_or_else(|| "-".into());
+            log::info!("叠加层更新 @({},{}) scale={:.3} 中心 {} 布局 {} 候选 {} 个", ox, oy, game_scale, ctxt, lg, rec.candidates.len());
+        }
+    }
+    Some(rec)
+}
+
+/// 候选内容签名（FNV-1a），用于判断叠加层要不要重绘
+fn payload_sig(slots: &[Option<usize>], round: u32, hero: Option<u64>, rec: &Recommendation) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |v: u64| {
+        for sh in [0u64, 8, 16, 24, 32, 40, 48, 56] {
+            h ^= (v >> sh) & 0xff;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    for s in slots {
+        feed(s.map(|x| x as u64 + 1).unwrap_or(0));
+    }
+    feed(round as u64);
+    feed(hero.unwrap_or(0));
+    for c in &rec.candidates {
+        feed(c.rank as u64);
+        feed((c.score * 10.0).round() as u64);
+    }
+    // 出装补齐后也要重发一次，否则界面拿不到装备行
+    for it in &rec.items {
+        feed((it.wr * 1000.0).round() as u64);
+    }
+    h
+}
+
+/// 用卡牌检测器在整屏里找三张卡，返回（三个标题条的裁剪, 三个中心点的屏幕坐标）
+fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(i32, i32)>)>> {
+    let Some(model) = crate::locator::default_model() else { return Ok(None) };
+    {
+        let mut g = state.detector.lock().unwrap();
+        if g.is_none() {
+            let dll = crate::config::resolve_ort_dll();
+            *g = Some(crate::locator::Detector::open(&model, dll.as_deref())?);
+            log::info!("卡牌检测器已加载: {}", model.display());
+        }
+    }
+    let (rx, ry, rw, rh) = capture::game_client_rect().unwrap_or((0, 0, s.game_width as i32, s.game_height as i32));
+    let full = capture::capture_rect(rx, ry, rw, rh)?;
+    let centers = {
+        let mut g = state.detector.lock().unwrap();
+        g.as_mut().unwrap().centers(&full)?
+    };
+    if centers.len() < 3 {
+        return Ok(None);
+    }
+    // 三张海克斯卡必须是「同一高度 + 等间距」；战斗画面里检测器也会吐三个热点，
+    // 不校验就会把整局游戏的随机区域拿去 OCR（CPU 空转且全是误识别）。
+    {
+        let xs: Vec<f32> = centers.iter().take(3).map(|c| c.0).collect();
+        let ys: Vec<f32> = centers.iter().take(3).map(|c| c.1).collect();
+        let (w, h) = (rw as f32, rh as f32);
+        let dy = ys.iter().cloned().fold(f32::MIN, f32::max) - ys.iter().cloned().fold(f32::MAX, f32::min);
+        let gap1 = xs[1] - xs[0];
+        let gap2 = xs[2] - xs[1];
+        let bad = dy > h * 0.03 || (gap1 - gap2).abs() > w * 0.05 || gap1 < w * 0.10 || gap1 > w * 0.35;
+        if bad {
+            log::debug!("检测器三点不构成三卡布局: dy={:.0} gap1={:.0} gap2={:.0}（图 {}×{}）", dy, gap1, gap2, rw, rh);
+            return Ok(None);
+        }
+    }
+    let (fw, fh) = (400i32, 72i32);
+    let mut crops = vec![];
+    let mut scr = vec![];
+    for (cx, cy, _) in centers.iter().take(3) {
+        let x = (*cx as i32 - fw / 2).max(0);
+        let y = (*cy as i32 - fh / 2).max(0);
+        let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
+        crops.push(analyze(&img));
+        scr.push((rx + *cx as i32, ry + *cy as i32));
+    }
+    Ok(Some((crops, scr)))
+}
+
+/// 从一张大图里裁一块（越界自动夹紧），用于检测器定位后的二次裁剪
+pub fn grab_rect_of(src: &RgbImage, x: i32, y: i32, w: u32, h: u32) -> Result<RgbImage> {
+    let sw = src.width as i32;
+    let sh = src.height as i32;
+    let x0 = x.max(0).min(sw - 1);
+    let y0 = y.max(0).min(sh - 1);
+    let x1 = (x + w as i32).max(x0 + 1).min(sw);
+    let y1 = (y + h as i32).max(y0 + 1).min(sh);
+    let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let mut data = Vec::with_capacity((cw * ch * 3) as usize);
+    for row in 0..ch as i32 {
+        let off = (((y0 + row) * sw + x0) * 3) as usize;
+        data.extend_from_slice(&src.data[off..off + (cw * 3) as usize]);
+    }
+    Ok(RgbImage { width: cw, height: ch, data })
+}
+
+fn load_engine() -> Result<OcrEngine> {
+    let model = crate::config::resolve_model("PP-OCRv5_mobile_rec.onnx").ok_or_else(|| anyhow::anyhow!("未找到 PP-OCRv5_mobile_rec.onnx"))?;
+    let keys = crate::config::resolve_model("PP-OCRv5_mobile_rec_keys.txt").ok_or_else(|| anyhow::anyhow!("未找到字典文件"))?;
+    let dll = crate::config::resolve_ort_dll();
+    OcrEngine::new(&model, &keys, dll.as_deref())
+}
+
+/// 当前英雄缺 Hexdata 出装时，后台抓一次并写回目录（不阻塞轮询）
+fn ensure_hero_items(app: &tauri::AppHandle, hero: u64) {
+    let state = app.state::<Shared>();
+    let (missing, alias, patch) = {
+        let guard = state.catalog.lock().unwrap();
+        let Some(cat) = guard.as_ref() else { return };
+        let missing = cat.items.get(&hero).map(|ci| ci.hex.is_empty()).unwrap_or(true);
+        let alias = cat.champ_by_id.get(&hero).map(|&i| cat.champions[i].alias.clone()).unwrap_or_default();
+        (missing, alias, cat.meta.patch.clone())
+    };
+    if !missing {
+        return;
+    }
+    {
+        let mut e = state.engine.lock().unwrap();
+        if e.items_pending == Some(hero) {
+            return;
+        }
+        e.items_pending = Some(hero);
+    }
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        let res = crate::datasource::fetch_hero_items(hero, &alias, &patch);
+        let st = app2.state::<Shared>();
+        {
+            let mut e = st.engine.lock().unwrap();
+            e.items_pending = None;
+        }
+        match res {
+            Ok(v) if !v.is_empty() => {
+                {
+                    let mut guard = st.catalog.lock().unwrap();
+                    if let Some(arc) = guard.as_ref() {
+                        let mut cat = (**arc).clone();
+                        cat.items.entry(hero).or_default().hex = v;
+                        let _ = cat.save(&crate::config::data_dir());
+                        *guard = Some(std::sync::Arc::new(cat));
+                    }
+                }
+                log::info!("英雄 #{} 的 Hexdata 出装已补齐", hero);
+            }
+            Ok(_) => log::warn!("英雄 #{} 的 Hexdata 页面没有装备表", hero),
+            Err(err) => log::warn!("英雄 #{} 出装抓取失败: {:#}", hero, err),
+        }
+    });
+}
+
+/// 选人界面：OCR 左侧 5 行英雄名，命中 ≥3 就推送胜率列表并显示；返回是否处于英雄模式
+fn try_hero_list(app: &tauri::AppHandle, state: &Shared, s: &Settings, ox: i32, oy: i32, scale: f64) -> bool {
+    let cat = match state.catalog.lock().unwrap().clone() {
+        Some(c) => c,
+        None => return false,
+    };
+    let heroes = {
+        let mut guard = state.ocr.lock().unwrap();
+        if guard.is_none() {
+            match load_engine() {
+                Ok(e) => *guard = Some(e),
+                Err(err) => {
+                    log::warn!("英雄列表 OCR 引擎加载失败: {:#}", err);
+                    return false;
+                }
+            }
+        }
+        let eng = guard.as_mut().unwrap();
+        crate::hero_pick::detect_at(eng, &cat, ox, oy, scale)
+    };
+    if heroes.len() < 3 {
+        return false;
+    }
+
+    let mut sig: u64 = 0xcbf29ce484222325;
+    for h in &heroes {
+        for b in format!("{}|{}|{:.3}|{}", h.idx, h.name, h.wr, h.tier).bytes() {
+            sig ^= b as u64;
+            sig = sig.wrapping_mul(0x100000001b3);
+        }
+    }
+    let payload = serde_json::json!({ "scale": scale, "rows": heroes });
+    let (need_emit, visible) = {
+        let mut e = state.engine.lock().unwrap();
+        let need = e.hero_sig != Some(sig);
+        e.hero_sig = Some(sig);
+        e.hero_mode = true;
+        e.status = format!("选人界面 · 识别 {} / 5 个英雄", payload["rows"].as_array().map(|v| v.len()).unwrap_or(0));
+        (need, e.overlay_visible)
+    };
+    if need_emit {
+        let _ = app.emit_to("overlay", "hero-picks", &payload);
+        log::info!("英雄列表更新: {}", payload["rows"].as_array().map(|a| a.iter().map(|r| r["name"].as_str().unwrap_or("")).collect::<Vec<_>>().join(" / ")).unwrap_or_default());
+    }
+    if visible {
+        if let Err(err) = show_hero_at(app, ox, oy, scale, s) {
+            log::warn!("显示英雄列表失败: {}", err);
+        }
+    }
+    true
+}
+
+/// 英雄列表窗口：贴在左侧英雄名右侧，覆盖 5 行的高度，行位置由前端按 idx 计算
+fn show_hero_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_scale: f64, _s: &Settings) -> tauri::Result<()> {
+    let Some(win) = overlay(app) else { return Ok(()) };
+    let x = ox + (312.0 * game_scale).round() as i32;
+    let y = oy + (100.0 * game_scale).round() as i32;
+    let w = (300.0 * game_scale).round() as u32;
+    let h = (400.0 * game_scale).round() as u32;
+    let geom = (x, y, w, h);
+    let state = app.state::<Shared>();
+    {
+        let e = state.engine.lock().unwrap();
+        if e.hero_geom == Some(geom) && win.is_visible().unwrap_or(false) {
+            return Ok(());
+        }
+    }
+    win.set_size(tauri::PhysicalSize::new(w, h))?;
+    win.set_position(tauri::PhysicalPosition::new(x, y))?;
+    win.set_always_on_top(true)?;
+    win.set_ignore_cursor_events(true)?;
+    win.show()?;
+    let mut e = state.engine.lock().unwrap();
+    e.hero_geom = Some(geom);
+    e.shown_geom = None; // 切回三卡时必须重新定位
+    Ok(())
+}
+
+fn show_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_scale: f64, s: &Settings, centers: Option<&[(i32, i32)]>) -> tauri::Result<()> {
+    let Some(win) = overlay(app) else { return Ok(()) };
+    let scale = game_scale * s.overlay_scale;
+    let card_w = (322.0 * scale).round();
+    let h = (196.0 * scale).round();
+    // 三张推荐卡分别对齐到游戏里三张海克斯卡的中心：窗口覆盖「第一张中心 → 第三张中心」
+    // 有检测器时直接用真实卡中心，否则退回识别框中心
+    let pair = match centers {
+        Some(cs) if cs.len() >= 3 => Some((cs[0].0 as f64, cs[2].0 as f64)),
+        _ => {
+            let rects = s.augment_rects();
+            if rects.len() == 3 {
+                Some((ox as f64 + rects[0].x as f64 + rects[0].width as f64 / 2.0, ox as f64 + rects[2].x as f64 + rects[2].width as f64 / 2.0))
+            } else {
+                None
+            }
+        }
+    };
+    let (x, w) = if let Some((c0, c2)) = pair {
+        let left = c0 - card_w / 2.0;
+        (left.round() as i32, (c2 - c0 + card_w).round())
+    } else {
+        let w = 1046.0 * scale;
+        (ox + ((s.game_width as f64 - w) / 2.0).round() as i32, w.round())
+    };
+    let y = oy + ((s.overlay_offset_y as f64) * game_scale).round() as i32;
+    let geom = (x, y, w as u32, h as u32);
+
+    // 几何没变且窗口已经可见：什么都不做，避免每帧 set_position/show 造成重排闪烁
+    let state = app.state::<Shared>();
+    let already = {
+        let e = state.engine.lock().unwrap();
+        e.shown_geom == Some(geom) && win.is_visible().unwrap_or(false)
+    };
+    if already {
+        return Ok(());
+    }
+
+    win.set_size(tauri::PhysicalSize::new(w as u32, h as u32))?;
+    win.set_position(tauri::PhysicalPosition::new(x, y))?;
+    win.set_always_on_top(true)?;
+    win.set_ignore_cursor_events(true)?;
+    win.show()?;
+    state.engine.lock().unwrap().shown_geom = Some(geom);
+    Ok(())
+}
+
+fn hide(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = overlay(app) {
+        w.hide()?;
+    }
+    // 清掉几何缓存：下次显示必须重新定位，否则窗口被隐藏后 shown_geom 仍相等会直接 return
+    let state = app.state::<Shared>();
+    {
+        let mut e = state.engine.lock().unwrap();
+        e.shown_geom = None;
+        e.hero_geom = None;
+    }
+    Ok(())
+}
+
+pub fn last_recommendation(app: &tauri::AppHandle) -> Option<Recommendation> {
+    app.state::<Shared>().engine.lock().unwrap().last_rec.clone()
+}
+
+pub fn toggle_visible(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<Shared>();
+    let mut e = state.engine.lock().unwrap();
+    e.overlay_visible = !e.overlay_visible;
+    let v = e.overlay_visible;
+    drop(e);
+    if !v {
+        let _ = hide(app);
+    }
+    v
+}
+
+pub fn set_overlay_visible(app: &tauri::AppHandle, v: bool) {
+    let state = app.state::<Shared>();
+    state.engine.lock().unwrap().overlay_visible = v;
+    if !v {
+        let _ = hide(app);
+    }
+}
+
+pub fn hide_temporarily(app: &tauri::AppHandle) {
+    let state = app.state::<Shared>();
+    state.engine.lock().unwrap().hidden_until = Some(Instant::now() + Duration::from_secs(10));
+    let _ = hide(app);
+}
+
+pub fn set_overlay_interactive(app: &tauri::AppHandle, interactive: bool) {
+    if let Some(w) = overlay(app) {
+        let _ = w.set_ignore_cursor_events(!interactive);
+    }
+}
+
+/// 每 5 秒：通过 LCU / 实时客户端数据读取当前英雄与对局阶段
+pub fn refresh_hero(app: &tauri::AppHandle) {
+    let state = app.state::<Shared>();
+    let s = state.settings.lock().unwrap().clone();
+    let cat = state.catalog.lock().unwrap().clone();
+
+    // 游戏内实时接口（127.0.0.1:2999）优先：进了对局 LCU session 里未必还留着英雄，
+    // 这个接口只要游戏在跑就有，返回的是 Ashe / TwistedFate 这种英文名。
+    let live = crate::lcu::live_champion();
+    if let Some(name) = live {
+        if let Some(cid) = cat.as_ref().and_then(|c| c.hero_by_alias(&name)) {
+            let disp = cat.as_ref().map(|c| c.champion_name(cid)).unwrap_or_default();
+            let mut e = state.engine.lock().unwrap();
+            let changed = e.detected_hero.as_ref().map(|h| h.0) != Some(cid);
+            e.detected_hero = Some((cid, disp.clone()));
+            e.hero_source = "live".into();
+            e.phase = "GameInProgress".into();
+            drop(e);
+            if changed {
+                state.log(format!("实时接口认出英雄：{} (#{})", disp, cid));
+            }
+            return;
+        } else if cat.is_some() {
+            log::warn!("实时接口给出的英雄名匹配不到目录：{}", name);
+        }
+    }
+
+    if !s.lcu_enabled {
+        return;
+    }
+    let mut e = state.engine.lock().unwrap();
+    if e.lcu.is_none() {
+        e.lcu = crate::lcu::Lcu::from_lockfile().ok();
+        if e.lcu.is_none() {
+            e.hero_source = "lcu:未检测到客户端".into();
+            return;
+        }
+    }
+    let lcu = e.lcu.as_ref().unwrap();
+    match lcu.session() {
+        Ok(sess) => {
+            let prev_phase = e.phase.clone();
+            e.phase = sess.phase.clone();
+            if prev_phase != sess.phase {
+                state.log(format!("LCU 阶段: {}", sess.phase));
+                if sess.phase != "GameInProgress" {
+                    e.round = 0;
+                    e.in_round = false;
+                    e.last_triple = None;
+                }
+            }
+            if sess.phase == "GameInProgress" {
+                if let Some(cid) = sess.champion_id {
+                    let name = cat.as_ref().map(|c| c.champion_name(cid)).unwrap_or_default();
+                    e.detected_hero = Some((cid, name.clone()));
+                    e.hero_source = "lcu".into();
+                }
+            } else if sess.phase != "ChampSelect" {
+                e.detected_hero = None;
+                if s.manual_hero_id.is_none() {
+                    e.hero_source = "lcu:等待进入对局".into();
+                }
+            }
+        }
+        Err(err) => {
+            e.hero_source = format!("lcu:{}", err);
+            e.lcu = None;
+        }
+    }
+}
+
+// ---------------- 调试 ----------------
+
+pub fn debug_capture(app: &tauri::AppHandle) -> Result<serde_json::Value> {
+    let state = app.state::<Shared>();
+    let s = state.settings.lock().unwrap().clone();
+    let dir = s.debug_dir.clone().unwrap_or_else(|| crate::config::app_dir().map(|d| d.join("debug")).unwrap_or_else(|_| std::path::PathBuf::from("debug")));
+    std::fs::create_dir_all(&dir)?;
+    let (ox, oy, _) = resolve_origin(app, &s);
+    let rects = s.augment_rects();
+    let mut files = vec![];
+    let mut raws = vec![];
+    let mut ocr_guard = state.ocr.lock().unwrap();
+    if ocr_guard.is_none() {
+        *ocr_guard = Some(load_engine()?);
+    }
+    let engine = ocr_guard.as_mut().unwrap();
+    let cat = state.catalog.lock().unwrap().clone();
+    for (i, r) in rects.iter().enumerate() {
+        let img = capture::capture_rect(ox + r.x, oy + r.y, r.width, r.height)?;
+        let origin = format!("origin=({}, {}) rect={:?}", ox + r.x, oy + r.y, r);
+        let p = save_rgb_png(&img, &dir.join(format!("debug_{}.png", i)))?;
+        let pp = preprocess(&img, None);
+        let _ = save_gray_png(&pp.gray_preview, pp.width, pp.height, &dir.join(format!("debug_pre_{}.png", i)));
+        let res = engine.recognize(&pp)?;
+        let m = cat.as_ref().and_then(|c| match_augment(res.text.trim(), res.confidence, c, s.match_cutoff));
+        raws.push(serde_json::json!({"slot": i, "origin": origin, "text": res.text, "conf": res.confidence, "ms": res.elapsed_ms, "inverted": pp.inverted, "mean": pp.mean, "matched": m.map(|m| cat.as_ref().unwrap().augments[m.augment_index].name.clone())}));
+        files.push(p);
+    }
+    let _ = state;
+    Ok(serde_json::json!({"dir": dir.display().to_string(), "files": files, "results": raws}))
+}
+
+pub fn save_rgb_png(img: &RgbImage, path: &std::path::Path) -> Result<String> {
+    let mut rgba = Vec::with_capacity((img.width * img.height * 4) as usize);
+    for px in img.data.chunks_exact(3) {
+        rgba.extend_from_slice(px);
+        rgba.push(255);
+    }
+    let buf = image::RgbaImage::from_raw(img.width, img.height, rgba).ok_or_else(|| anyhow::anyhow!("图像缓冲非法"))?;
+    buf.save(path)?;
+    Ok(path.display().to_string())
+}
+
+pub fn save_gray_png(gray: &[u8], w: u32, h: u32, path: &std::path::Path) -> Result<String> {
+    let buf = image::GrayImage::from_raw(w, h, gray.to_vec()).ok_or_else(|| anyhow::anyhow!("灰度缓冲非法"))?;
+    buf.save(path)?;
+    Ok(path.display().to_string())
+}
+
+fn chrono_now() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let days = secs / 86400;
+    let rem = secs % 86400;
+    let (y, m, d) = crate::datasource::civil_from_days(days as i64);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+
+
+
+
+
+

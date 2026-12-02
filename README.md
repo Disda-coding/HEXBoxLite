@@ -1,0 +1,147 @@
+# HexLite — 海克斯大乱斗强化符文推荐助手
+
+屏幕识别（OCR）三选一符文界面 → 结合 ResG / Hexdata 大数据打分 → 以透明置顶叠加层显示推荐排序。
+
+本项目是参考 HexBox（Tauri + Nuitka 打包的 Python OCR 边车）思路的重写实现：**纯 Rust 单进程**，不依赖 Python 运行时，体积约 50 MB。
+
+## 技术栈
+- **Tauri 2（Rust + WebView2）**：主程序、叠加层窗口、全局热键、LCU 只读接口
+- **onnxruntime（动态加载 DLL）+ PP-OCRv5 mobile rec**：中文识别，固定区域裁剪，**不做文本检测**
+- **RapidFuzz**：识别文本与 239 个符文名的模糊匹配
+- **GDI BitBlt**：按预设坐标只截 3 个 347×63 的小区域，实测全屏游戏下可正常取图
+
+## 实测性能（2K / 2560×1440，Windows 缩放 100%）
+| 项目 | 结果 |
+|---|---|
+| 单张 347×63 推理（release） | ~8 ms |
+| 单张 260×47 推理（release） | ~7.9 ms |
+| 一次三选一识别（3 张 + 匹配） | ~25 ms |
+| 离线自检准确率 | 347×63：46/50；260×47：45/50 |
+
+自检里未命中的 4~5 条都是 OCR 本身认错（如「喂呜」→「喂鸣」），匹配层按规则正确拒绝了，不会给出错误推荐。
+
+## 目录
+```
+HexLite/
+├─ src-tauri/           Rust 主程序
+│  ├─ src/capture.rs      GDI 截屏 / 游戏窗口定位（DPI 感知）
+│  ├─ src/preprocess.rs   灰度·对比度拉伸·反色·缩放到高 48
+│  ├─ src/ocr.rs          PP-OCRv5 推理 + CTC 贪心解码
+│  ├─ src/matcher.rs      模糊匹配（分级阈值）
+│  ├─ src/catalog.rs      目录结构与相似度函数
+│  ├─ src/datasource.rs   ResG / Hexdata 抓取与缓存
+│  ├─ src/recommender.rs  评分公式与标签
+│  ├─ src/lcu.rs          英雄联盟客户端 LCU 只读接口
+│  ├─ src/pipeline.rs     轮询状态机 + 叠加层控制
+│  ├─ src/selftest.rs     离线渲染→OCR→匹配自检
+│  └─ src/lib.rs          装配 / 命令 / 热键
+├─ ui/                  控制台与叠加层页面（纯 HTML/JS，无需 Node）
+├─ models/              PP-OCRv5_mobile_rec.onnx + 字典（18383 行）
+├─ src-tauri/resources/onnxruntime.dll
+└─ build.ps1            一键构建并整理到 dist/HexLite
+```
+
+## 构建
+前置：Rust stable（msvc）、VS 2022 Build Tools（C++ 工作负载）、WebView2 Runtime。
+国内网络建议 `RUSTUP_DIST_SERVER=https://rsproxy.cn`，crates 用 rsproxy 镜像（已写入 `~/.cargo/config.toml`）。
+
+```powershell
+cd HexLite
+.\build.ps1          # 等价于 cargo build --release + 复制 models/dll 到 dist\HexLite
+```
+
+## 使用
+1. 运行 `dist\HexLite\hexlite.exe`（或 `src-tauri\target\release\hexlite.exe`，需能就近找到 `models\` 与 `onnxruntime.dll`）。
+2. 首次点「更新数据」：抓 ResG 全部英雄×符文统计 + Hexdata 评分，约 60 秒；同版本之后走缓存。
+3. 游戏用**无边框窗口**模式（独占全屏下 GDI 可能取不到图或被遮挡）。
+4. 进入对局后通过 LCU 自动识别当前英雄，也可在控制台手动指定。
+5. 三选一界面出现后约 0.3 秒，顶部叠加层显示每个选项的推荐序号、分数、胜率、样本量。
+
+| 热键 | 作用 |
+|---|---|
+| Shift+F7 | 显示 / 隐藏叠加层 |
+| Shift+F8 | 立即识别一次 |
+| Shift+F9 | 隐藏叠加层 10 秒 |
+
+## 命令行诊断（排障用）
+```powershell
+hexlite.exe --selftest        # 离线：系统字体渲染 50 个符文名 → OCR → 匹配，打印准确率
+hexlite.exe --fetch           # 仅抓数据并构建目录，打印统计
+hexlite.exe --verify 22       # 用指定英雄跑一遍匹配+打分（可再跟三个符文名）
+hexlite.exe --capture         # 按当前游戏窗口截 3 个区域并 OCR，输出到 %LOCALAPPDATA%\HexLite\debug
+hexlite.exe --watch 300       # 持续采样 300 秒，出现较多文字时自动存整屏+裁剪样本
+hexlite.exe --detect-ocr <图> # 用卡牌检测器找三张卡中心并 OCR 每个裁框（验证自动定位）
+hexlite.exe --heroes-image <图>  # 对选人界面截图跑 5 行英雄名识别，打印胜率与命中数
+hexlite.exe --aliases         # 检查 HexBox 别名表是否加载，抽查易错译名
+hexlite.exe --lcu             # 读 LCU 当前阶段与选人 session（客户端在运行时才有数据）
+hexlite.exe --items 22        # 某英雄的两平台出装（ResG 直接读目录，Hexdata 按需抓一次）
+```
+
+## 评分公式
+```
+base = Hexdata 综合评分（无则 50 + (全局胜率 - 0.5) × 400）
+adj  = clamp(本英雄增量胜率 × 500, -15, +15)   （本英雄该符文样本 ≥ 300 局才生效）
+score = clamp(base + adj, 0, 100)
+```
+标签：≥70 推荐 / 55~70 可用 / <55 别选；全局样本 < 819 局额外标「低样本」。
+排序按 score 降序给出 `#1/#2/#3`，叠加层颜色同步。
+
+## 分辨率为基准的坐标换算
+`data/augment_presets.json` 的 1080p 基准被内联进 `config.rs`：基准原点 {720,412,480,90}，三个文本框 {462,433,260,47} / {830,433,…} / {1199,433,…}。
+运行期按 `游戏客户区高度 / 1080` 等比缩放（2K 即 ×1.3333 → {616,577,347,63} 起），并优先用游戏窗口客户区原点，找不到窗口才退回显示器原点。
+
+## 数据来源
+- **ResG**（resg.top）：`cdn.resg.top/api/v1/versions/{patch}/` 公开 CDN（`versions.js` / `champions.js` / `augments.js` / `champions/{id}.js`），符文榜、英雄榜、英雄×符文统计
+- **Hexdata**（hexdata.com.cn）：`/augments` 服务端渲染表格，提供综合评分（HexScore）
+
+两站均无 Cloudflare 挑战、无验证码、robots 允许公开页访问；本软件按版本缓存、低频访问，并在叠加层标注来源。
+
+## 叠加层对齐与防闪烁
+- **水平对齐**：窗口宽度按「第一个卡中心 → 第三个卡中心 + 一张卡宽」计算；三张卡按检测器给的**各自中心**用绝对定位摆放（不再用 `space-between`，因为三卡间距并不总是相等，等分排法会让中间那张偏几像素到几十像素）。检测不到中心时退回识别框中心。
+- **垂直位置**：控制台「垂直偏移」(`overlay_offset_y`) 以 1080p 为基准，2K 自动 ×1.333，想往下挪就加大。
+- **刷新后识别失败**：画面确实像三选一但连续 6 次一个符文都没认出来时，会清空旧卡并在状态栏写明「识别失败，正在重试…」，避免刷新后旧结果一直挂着让人以为没反应。
+- **防闪烁**：① 候选内容签名（槽位+排名+分数+轮次+英雄+出装）不变就不再推送；② 页面侧同一份内容不重绘，入场动画只在首次播放；③ 窗口几何没变就不重新 `set_position/show`；④ 判定失败要连续 8 帧（约 2 秒）才隐藏，避免一帧抖动导致 hide/show 交替。
+
+## 自动找卡（不依赖分辨率）
+本机存在 `own-card-detector.onnx`（HexBox 同款，`%LOCALAPPDATA%\HexBox\models\` 或 `%LOCALAPPDATA%\HexLite\data\`，也可用环境变量 `HEXLITE_DETECTOR` 指定）时，每帧先把游戏客户区等比缩到 512×512 跑一次 1.7MB 的小检测模型，取三张卡的中心点（约 5ms），再按中心裁 `400×72` 交给 OCR。这样换分辨率、改 UI 缩放都不用重新调框；检测不到 3 个点自动退回固定坐标。控制台「自己找卡」开关对应 `use_detector`，填了自定义识别框（`custom_rects`）时会自动让位给自定义坐标。
+
+## 选人界面英雄胜率
+进入海克斯大乱斗选人界面（三选一还没出现）时，程序会 OCR 左侧 5 行英雄名（1280×720 基准坐标，行距 79，按游戏宽度等比缩放），用英雄目录匹配后，在每行名字右侧贴一条胜率标签：`英雄称号 + 全网胜率 + T 级`，低于 49% 的胜率标红。命中 ≥3 个英雄才认为是选人界面，避免在大厅/结算界面误显示；内容不变不重绘，同样有防闪烁。
+- 名字认不出时可先用 `hexlite.exe --heroes-image <截图>` 单独验证坐标与识别率。
+
+## 推荐出装（两个平台 + 成品路线）
+按当前英雄给两组出装，控制台 05 PICK 卡和叠加层底部都会显示：
+
+- **ResG**：英雄详情里的出装表，过滤「样本 ≥ 2000 局」后按胜率排，取前 **6 件**，每件附 **胜率影响**（这件装备的对局胜率 − 本英雄整体胜率，保留一位小数，比平均高的标红、低的标绿 —— 和 ResG 站上的配色一致）。
+- **Hexdata**：英雄页「装备」表，按 HexScore（已做样本收缩）排序取前 **5 件**，附胜率与局数。
+- **成品路线**：ResG 的 `combos` 五件套里，样本 ≥50 局、胜率最高的一条，按顺序列出五件装备 + 该组合的胜率/局数/出场率。ResG 的组合只到五件，所以这里最多五件。
+
+装备名来自 Riot Data Dragon 的 `zh_CN/item.json`（item id → 中文名），只在第一次抓取时下载并缓存成 `ddragon_item_names.json`。
+
+两个平台的统计口径不同，看数字时要一起看样本：ResG 是「出了这件装备的对局胜率」，量级通常和英雄整体胜率接近；Hexdata 是它自己的收缩评分口径，冷门装备会因为样本小而出现 60%~70% 的虚高胜率，所以那行特意标了局数。
+
+Hexdata 站方对批量请求会 **429 限流**，所以出装是**按需抓**（当前英雄第一次出现时抓 1 页并缓存到 `hexdata_items_{patch}_{hero}.json`），不在 `--fetch` 里批量拉 173 个英雄。
+
+## 数据展示（叠加层每张卡四行）
+1. 排名角标 + 符文名 + 稀有度
+2. 综合评分 + 标签（推荐/可用/别选）
+3. **全局胜率**（ResG 全局样本）+ Hex 分（Hexdata）
+4. **本英雄胜率 · 联动增量（pt）· 本英雄样本**（ResG 英雄×符文）；样本 ≥300 局才参与加分，不足只展示不参与
+
+## 识别框微调（现场纠偏）
+控制台「识别框微调」可以输入水平/垂直像素偏移，点「按偏移调整并保存」即可整体平移三个识别框（写入 `settings.json` 的 `custom_rects`），「恢复预设」回到按游戏客户区等比换算的默认框。当前生效的三个框会以 `x,y,宽×高` 展示，方便对照 `--capture` 存下来的截图。
+
+## 触发判定（避免战斗中被误触发）
+每一帧只截三个小框，先做轻量统计，满足以下条件才启动 OCR：
+- 至少 2 个框里存在「亮金色文字」像素（V≥150、R≥G、R-B≥30、G-B≥12，占比 0.2%~50%）；
+- 且画面有足够梯度（std > 8）。
+
+OCR 之后还要求**至少匹配上 2 个符文名**才显示叠加层，所以聊天框、英雄名牌、结算界面之类的文字不会被当成三选一。
+
+## 排障
+- 叠加层不出现：先看 `%LOCALAPPDATA%\HexLite\hexlite.log`，日志会记录 `未通过三选一判定` 时三个框的 mean/std/gold、`识别完成 … 命中 n/3`、`叠加层显示 …`、`[ui] render n 项`，能直接判断是坐标偏了、画面判定没过，还是 OCR 认错。
+- 坐标整体偏了：用「识别框微调」平移，或用 `--capture` 看 `debug\` 里存下来的裁剪图是否框住了符文名。
+- 测试/调试前先 `Stop-Process -Name hexlite -Force`，同名实例会被单实例互斥体拦住（`Local\HexLite_SingleInstance_v1`），残留进程会画出旧的叠加层。
+
+## 合规
+仅做屏幕截图识别与 Riot 官方开放的 LCU 只读接口（lockfile 鉴权读 `/lol-gameflow/v1/session`）；不注入进程、不读写游戏内存、不模拟点击、不修改游戏文件。
