@@ -64,6 +64,11 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
     }
     let mut best: Option<(usize, f64)> = None;
     for (i, a) in catalog.augments.iter().enumerate() {
+        // 只来自官方名单、没有统计数据的条目单独走严格兜底，不参与普通模糊打分：
+        // 否则候选池从 239 涨到 ~380，会把本来正确的答案抢走。
+        if a.official_only {
+            continue;
+        }
         let mut s = similarity(&q, &a.norm_name);
         if !a.slug.is_empty() {
             let s2 = similarity(&q, &a.norm_slug);
@@ -73,7 +78,10 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
             best = Some((i, s));
         }
     }
-    let (idx, score) = best?;
+    // 目录里全是无统计数据条目时会没有 best，别在这里短路掉官方名单兜底
+    let Some((idx, score)) = best else {
+        return match_official_only(&q, raw, ocr_conf, catalog);
+    };
     // 按查询长度分级阈值：越长越宽容（OCR 漏 1 字对长文本影响小）
     let need = match qlen {
         2 => 88.0,
@@ -122,7 +130,61 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
             });
         }
     }
-    None
+    // ④ 官方名单里「社区站没收录、因而没有统计」的条目：只认精确与字面近似。
+    //    这些名字（地狱三头犬、空投熊、量子计算…）原本根本不在候选池里，抽到必然判 0。
+    match_official_only(&q, raw, ocr_conf, catalog)
+}
+
+/// 官方 ARAM 名单条目的兜底匹配：精确命中，或「编辑距离 ≤1 且候选唯一」。
+/// 刻意不做比例相似度——池子变大后靠模糊分会张冠李戴。
+fn match_official_only(q: &str, raw: &str, ocr_conf: f64, catalog: &Catalog) -> Option<MatchResult> {
+    let qlen = q.chars().count();
+    // 先做与长度无关的精确命中：官方池里有「慢炖」「圣火」这种两字名，
+    // 它们不进普通模糊池，如果这里再按长度卡掉就永远认不出来。
+    for (i, a) in catalog.augments.iter().enumerate() {
+        if a.official_only && a.norm_name == q {
+            return Some(MatchResult {
+                augment_index: i,
+                score: 100.0,
+                raw_text: raw.to_string(),
+                ocr_confidence: ocr_conf,
+            });
+        }
+    }
+    if qlen < 3 || ocr_conf < 0.6 {
+        return None;
+    }
+    let mut hit: Option<usize> = None;
+    let mut ambiguous = false;
+    for (i, a) in catalog.augments.iter().enumerate() {
+        if !a.official_only {
+            continue;
+        }
+        if a.norm_name.chars().count().abs_diff(qlen) > 1 {
+            continue;
+        }
+        if rapidfuzz::distance::levenshtein::distance(q.chars(), a.norm_name.chars()) > 1 {
+            continue;
+        }
+        match hit {
+            None => hit = Some(i),
+            Some(p) => {
+                if catalog.augments[p].norm_name != a.norm_name {
+                    ambiguous = true;
+                    break;
+                }
+            }
+        }
+    }
+    match (hit, ambiguous) {
+        (Some(i), false) => Some(MatchResult {
+            augment_index: i,
+            score: 84.0,
+            raw_text: raw.to_string(),
+            ocr_confidence: ocr_conf,
+        }),
+        _ => None,
+    }
 }
 
 /// 文本是否"像一个符文名"（过滤明显不是符文的内容）
@@ -210,5 +272,59 @@ mod tests {
     fn long_garbage_text_is_rejected() {
         let c = cat_with(&["死亡之环", "拯救"]);
         assert!(match_augment("现前", 0.9, &c, 78.0).is_none());
+    }
+
+    /// 目录 + 官方名单（无统计）两种条目混在一起
+    fn cat_with_official(owned: &[&str], official: &[&str]) -> Catalog {
+        let mut c = cat_with(owned);
+        for n in official {
+            let i = c.augments.len();
+            c.augments.push(Augment {
+                id: 900_000 + i as u64,
+                name: n.to_string(),
+                norm_name: normalize(n),
+                official_only: true,
+                ..Default::default()
+            });
+            c.name_index.insert(normalize(n), i);
+        }
+        c
+    }
+
+    #[test]
+    fn official_only_exact_match() {
+        // 「地狱三头犬」只在官方池里，社区站没有统计数据
+        let c = cat_with_official(&["珠光护手"], &["地狱三头犬", "量子计算"]);
+        let m = match_augment("地狱三头犬", 0.95, &c, 78.0).expect("官方条目应精确命中");
+        assert_eq!(c.augments[m.augment_index].name, "地狱三头犬");
+        assert!(c.augments[m.augment_index].official_only);
+    }
+
+    #[test]
+    fn official_only_one_char_typo_matches() {
+        let c = cat_with_official(&["珠光护手"], &["地狱三头犬", "量子计算"]);
+        let m = match_augment("地狱三头大", 0.9, &c, 78.0).expect("官方条目错一个字应命中");
+        assert_eq!(c.augments[m.augment_index].name, "地狱三头犬");
+    }
+
+    #[test]
+    fn official_only_does_not_steal_fuzzy_match() {
+        // 「量子算术」与官方「量子计算」只差 2 个字：不做模糊兜底，应判 0
+        let c = cat_with_official(&["珠光护手"], &["量子计算"]);
+        assert!(match_augment("量子算术", 0.95, &c, 78.0).is_none());
+    }
+
+    #[test]
+    fn official_only_two_char_exact_match() {
+        // 官方池里的两字名（慢炖/圣火）不进普通模糊池，必须靠精确命中救回
+        let c = cat_with_official(&["珠光护手"], &["慢炖", "坚韧"]);
+        let m = match_augment("慢炖", 0.95, &c, 78.0).expect("两字官方条目应精确命中");
+        assert_eq!(c.augments[m.augment_index].name, "慢炖");
+    }
+
+    #[test]
+    fn official_only_ambiguous_rejected() {
+        let c = cat_with_official(&[], &["升级弯刀", "升级弯刃"]);
+        assert!(match_augment("升级弯叉", 0.9, &c, 78.0).is_none());
     }
 }

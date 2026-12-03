@@ -90,6 +90,7 @@ impl<F: Fn(String)> Progress<F> {
                     tier: Some(a.tier),
                     hex_score: None,
                     hex_wr: None,
+                    official_only: false,
                     norm_name: String::new(),
                     norm_slug: String::new(),
                 });

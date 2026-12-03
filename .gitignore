@@ -1,9 +1,13 @@
 target/
 target-verify/
 target-build/
+target-rel/
 dist/
 *.log
 _probe/
+
+# 官方名单同步脚本的中间产物（每次跑都会重算，不进库）
+src-tauri/data/aram_missing.json
 
 # 签名私钥（不提交）
 .keys/

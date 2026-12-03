@@ -28,6 +28,9 @@ pub struct Augment {
     /// hexdata 综合评分 0~100
     pub hex_score: Option<f64>,
     pub hex_wr: Option<f64>,
+    /// 只来自官方 ARAM 名单、没有社区统计数据的条目：仅参与识别，不参与推荐打分
+    #[serde(default)]
+    pub official_only: bool,
     #[serde(skip)]
     pub norm_name: String,
     #[serde(skip)]
@@ -180,6 +183,31 @@ pub struct Catalog {
     pub matchup: Option<MatchupModel>,
 }
 
+/// 官方 LCU 的 ARAM 海克斯名单（CommunityDragon 镜像，由 tools/sync_augments.py 生成）。
+///
+/// 为什么需要：ResG / HexData 这类社区统计站只收录「有样本量」的条目，官方池里
+/// 新上线或冷门的名字拿不到（实测当前版本缺 40 个：地狱三头犬、空投熊、量子计算…），
+/// OCR 就算认对了字也对不上名单。这份表只补名字，不带任何统计量。
+const OFFICIAL_ARAM: &str = include_str!("../data/aram_official.json");
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct OfficialEntry {
+    #[serde(default)]
+    name_id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    name_en: String,
+    #[serde(default)]
+    rarity: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct OfficialPool {
+    #[serde(default)]
+    augments: Vec<OfficialEntry>,
+}
+
 /// 文本归一化：小写、去空白与标点、常见 OCR 混淆字符归并
 pub fn normalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -234,7 +262,64 @@ impl Catalog {
         Ok(())
     }
 
+    /// 把官方 ARAM 名单里「目录里还没有」的名字补进来，只用于识别。
+    ///
+    /// 幂等：已在目录里的名字跳过，所以重复 finalize 不会堆积。
+    /// 这些条目 `official_only = true`、`games = 0`，推荐侧按「无数据」处理，
+    /// 模糊匹配侧也只在精确 / 编辑距离 ≤1 时才接受（避免 380 个候选择抢走正确答案）。
+    fn merge_official_aram(&mut self) {
+        let Ok(pool) = serde_json::from_str::<OfficialPool>(OFFICIAL_ARAM) else {
+            log::warn!("aram_official.json 解析失败，跳过官方名单合并");
+            return;
+        };
+        if pool.augments.is_empty() {
+            return;
+        }
+        let mut seen: std::collections::HashSet<String> =
+            self.augments.iter().map(|a| normalize(&a.name)).collect();
+        let mut added = 0usize;
+        // 已有官方条目可能已被写进 catalog.json，接着往后编号，避免 id 撞车
+        let mut idx = self.augments.iter().filter(|a| a.official_only).count() as u64;
+        for e in &pool.augments {
+            let name = e.name.trim();
+            let nn = normalize(name);
+            // 「？？？」这类纯符号名不参与匹配
+            if nn.is_empty() || nn.chars().all(|c| !c.is_alphanumeric()) {
+                continue;
+            }
+            if !seen.insert(nn.clone()) {
+                continue;
+            }
+            let quality = match e.rarity.as_str() {
+                "silver" | "gold" | "prismatic" => e.rarity.clone(),
+                _ => "silver".to_string(),
+            };
+            self.augments.push(Augment {
+                // 官方 id 与 ResG id 不同体系，用高位占位避免和真实 id 撞
+                id: 900_000 + idx,
+                name: name.to_string(),
+                slug: normalize(&e.name_en),
+                quality,
+                wr: 0.0,
+                pr: 0.0,
+                games: 0,
+                tier: None,
+                hex_score: None,
+                hex_wr: None,
+                official_only: true,
+                norm_name: nn,
+                norm_slug: String::new(),
+            });
+            idx += 1;
+            added += 1;
+        }
+        if added > 0 {
+            log::info!("官方 ARAM 名单补充 {} 个仅识别条目", added);
+        }
+    }
+
     pub fn finalize(&mut self) {
+        self.merge_official_aram();
         self.aug_by_id.clear();
         self.champ_by_id.clear();
         self.champ_norm.clear();

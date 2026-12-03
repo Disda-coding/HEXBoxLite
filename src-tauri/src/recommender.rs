@@ -151,16 +151,23 @@ fn evaluate(catalog: &Catalog, a: &crate::catalog::Augment, hero: Option<u64>, s
 }
 
 /// 全局基础分：优先 hexdata 综合评分；否则由胜率线性映射（0.5→50, 0.6→90）
+///
+/// 只来自官方名单、社区站没统计的条目给中性 50 分：认得出名字，但不假装有结论。
 fn base_score(a: &crate::catalog::Augment) -> f64 {
+    if a.official_only {
+        return 50.0;
+    }
     if let Some(h) = a.hex_score {
         return h;
     }
     50.0 + (a.wr - 0.5) * 400.0
 }
 
-/// 标签与配色：全局样本太少 → 低样本；否则按分数分档
+/// 标签与配色：无统计数据 → 无数据；全局样本太少 → 低样本；否则按分数分档
 fn grade(score: f64, games: u64) -> (&'static str, &'static str) {
-    if games < 819 {
+    if games == 0 {
+        ("无数据", "#95a5a6")
+    } else if games < 819 {
         ("低样本", "#95a5a6")
     } else if score >= 70.0 {
         ("推荐", "#2ecc71")
