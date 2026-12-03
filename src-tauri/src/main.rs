@@ -1,5 +1,33 @@
+// 发布版按 GUI 子系统编译：双击不再弹黑框；命令行参数仍可写管道/重定向
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // 只读诊断：确认能不能拿到 LCU 连接（选人浮层的前提）
+    if args.iter().any(|a| a == "--picker-status") {
+        println!("HexLite 管理员权限: {}", hexlite_lib::lcu::is_admin());
+        match hexlite_lib::lcu::discover() {
+            Ok((l, src)) => {
+                println!("LCU 连接成功：来源 {src}，端口 {}", l.port);
+                match l.gameflow() {
+                    Ok((phase, mode)) => println!("  大厅阶段 {phase}，模式 {mode}"),
+                    Err(e) => println!("  读大厅阶段失败: {e}"),
+                }
+                match l.champ_select() {
+                    Ok(Some(cs)) => {
+                        println!("  选人中：我方 {} 人，替补 {} 个", cs.my_team.len(), cs.bench.len());
+                        for p in &cs.my_team {
+                            println!("    cell {} 英雄 {} 预选 {} 位置 {}", p.cell, p.champion_id, p.intent_id, p.position);
+                        }
+                    }
+                    Ok(None) => println!("  当前不在选人阶段"),
+                    Err(e) => println!("  读选人会话失败: {e}"),
+                }
+            }
+            Err(e) => println!("LCU 连接失败：{e}"),
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--aliases") {
         println!("别名表已加载: {}", hexlite_lib::aliases::loaded());
         for p in hexlite_lib::aliases::candidates() {
