@@ -374,14 +374,22 @@ body{
 .hero-now span{font-family:"Cascadia Mono",Consolas,monospace;font-size:10px;letter-spacing:.12em;color:var(--ink-3);}
 
 table.roster{width:100%;border-collapse:collapse;table-layout:fixed;}
-table.roster thead th:nth-child(1){width:36px;}
-table.roster thead th:nth-child(3){width:116px;}
-table.roster thead th:nth-child(4){width:18px;}
+table.roster thead th:nth-child(1){width:34px;}
+table.roster thead th:nth-child(3),
+table.roster thead th:nth-child(4){width:54px;}
+table.roster thead th:nth-child(5){width:44px;}
+table.roster thead th:nth-child(6){width:48px;}
+table.roster thead th:nth-child(7){width:14px;}
 table.roster thead th{
   text-align:left;font-size:10px;letter-spacing:.18em;color:var(--ink-3);font-weight:400;
   padding:0 0 6px;border-bottom:1.5px solid rgba(23,19,14,.45);
 }
 table.roster thead th.r{text-align:right;}
+table.roster thead th.sortable{cursor:pointer;transition:color .14s linear;user-select:none;}
+table.roster thead th.sortable:hover{color:var(--ink-2);}
+table.roster thead th.sortable.on{color:var(--ink);}
+table.roster thead th.sortable.on::after{content:"▾";font-size:8px;margin-left:2px;letter-spacing:0;}
+table.roster thead th.dim{opacity:.34;}
 table.roster tbody tr{cursor:pointer;transition:background .14s linear;}
 table.roster tbody tr:hover{background:rgba(180,56,26,.09);}
 table.roster td{padding:5px 0;border-bottom:1px dotted rgba(23,19,14,.2);font-size:12px;}
@@ -389,6 +397,19 @@ td.idx{font-family:"Bahnschrift",monospace;font-size:10px;color:var(--ink-3);wid
 td.nm{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px;}
 td.nm em{font-style:normal;font-weight:400;font-size:10px;color:var(--ink-3);margin-left:7px;letter-spacing:.02em;}
 td.al{font-family:"Cascadia Mono",Consolas,monospace;font-size:10px;color:var(--ink-3);text-align:right;}
+/* 名册胜率列（双信源） */
+td.wr{text-align:right;font-family:"Bahnschrift","Cascadia Mono",monospace;font-size:11.5px;
+  font-variant-numeric:tabular-nums;letter-spacing:.01em;}
+td.wr.hex{color:var(--pine);}
+td.wr.resg{color:var(--rust-deep);}
+td.pr{text-align:right;font-family:"Bahnschrift","Cascadia Mono",monospace;font-size:10px;
+  color:var(--ink-2);font-variant-numeric:tabular-nums;}
+td.wr.dim,td.pr.dim{opacity:.3;}
+td.wr.na,td.pr.na{color:var(--ink-3);opacity:.5;}
+tr.cur td.wr.resg,tr.cur td.wr.hex{text-decoration:underline;text-underline-offset:2px;}
+.roster-ctrl{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px;}
+.roster-ctrl .book-tabs{margin:0;}
+.roster-legend{font-style:normal;font-size:10px;letter-spacing:.04em;color:var(--ink-3);white-space:nowrap;}
 mark{background:rgba(189,138,21,.45);color:inherit;padding:0 1px;}
 td.chev{width:18px;text-align:right;color:rgba(23,19,14,.35);font-size:13px;}
 tbody tr.cur{background:rgba(59,90,56,.14);}
@@ -413,6 +434,36 @@ tbody tr.cur td.nm{color:var(--pine);}
 .book-tabs button:hover{background:rgba(255,255,255,.4);}
 .book-tabs button.on{background:var(--ink);color:var(--paper);}
 .book-box{max-height:306px;overflow:auto;}
+
+/* ---- 英雄数据查询（双信源） ---- */
+.hb-ctrl{margin:0 0 10px;padding:8px 0 6px;border-top:1px dotted rgba(23,19,14,.3);}
+.hb-status{font-style:normal;margin-left:10px;font-size:10px;letter-spacing:.05em;color:var(--ink-3);}
+.hb-grid{display:grid;grid-template-columns:1.5fr 1fr;gap:28px;align-items:start;}
+.hb-grid > div{min-width:0;}
+.hb-list{max-height:300px;overflow:auto;border-top:1px solid rgba(23,19,14,.25);}
+.hb-row{display:grid;grid-template-columns:26px 1fr 92px 92px;gap:8px;align-items:baseline;
+  padding:5px 4px;border-bottom:1px dotted rgba(23,19,14,.2);font-size:12px;}
+.hb-row:hover{background:rgba(255,255,255,.35);}
+.hb-row .no{color:var(--ink-3);font-family:"Cascadia Mono",monospace;font-size:10px;}
+.hb-row .nm{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.hb-row .src{font-size:10px;letter-spacing:.06em;color:var(--ink-3);}
+.hb-row .src.resg{color:var(--rust);}
+.hb-row .src.hexbox{color:var(--pine);}
+.hb-row .num{font-family:"Bahnschrift",monospace;font-size:12px;font-weight:700;text-align:right;}
+.hb-row .num small{font-size:10px;color:var(--ink-3);font-weight:400;margin-left:3px;}
+.hb-row .num.na{color:var(--ink-3);font-weight:400;}
+.hb-row .num.dim{opacity:.32;}
+.hb-row.hd{font-size:10px;letter-spacing:.1em;color:var(--ink-3);border-bottom:1.5px solid rgba(23,19,14,.45);}
+.hb-row.hd .num{text-align:right;}
+.hb-sec{margin:8px 0 3px;font-size:10px;letter-spacing:.14em;color:var(--ink-3);}
+.hb-chip{display:inline-block;margin:2px 4px 2px 0;padding:2px 7px;font-size:11px;
+  border:1px solid rgba(23,19,14,.35);background:rgba(255,255,255,.35);}
+.hb-chip.core{border-color:var(--rust);color:var(--rust-deep);font-weight:700;}
+.hb-note{font-size:10.5px;line-height:1.6;color:var(--ink-2);padding:6px 0;}
+.hb-wr{font-weight:800;}
+.hb-wr.hi{color:var(--rust);}
+.hb-wr.lo{color:var(--pine);}
+
 table.book{width:100%;border-collapse:collapse;table-layout:fixed;}
 table.book th{text-align:left;font-size:10px;letter-spacing:.16em;color:var(--ink-3);font-weight:400;
   padding:0 8px 6px;border-bottom:1.5px solid rgba(23,19,14,.45);}
@@ -624,9 +675,10 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
       <a data-go="sec-hero"><i>03</i>英雄</a>
       <a data-go="sec-data"><i>04</i>数据</a>
       <a data-go="sec-book"><i>05</i>推荐</a>
-      <a data-go="sec-knobs"><i>06</i>旋钮</a>
-      <a data-go="sec-frame"><i>07</i>框位</a>
-      <a data-go="sec-log"><i>08</i>本子</a>
+      <a data-go="sec-hexbox"><i>06</i>查询</a>
+      <a data-go="sec-knobs"><i>07</i>旋钮</a>
+      <a data-go="sec-frame"><i>08</i>框位</a>
+      <a data-go="sec-log"><i>09</i>本子</a>
     </nav>
 
     <div class="side-card" id="sideCard">
@@ -770,10 +822,27 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
           <span id="heroSrc">AUTO</span>
         </div>
 
+        <div class="roster-ctrl">
+          <div class="book-tabs" id="rosterSource">
+            <button data-src="both" class="on">两源</button>
+            <button data-src="resg">ResG</button>
+            <button data-src="hexbox">HexBox</button>
+          </div>
+          <em class="roster-legend" id="rosterLegend">胜率 / 出场率 · 点表头排序</em>
+        </div>
+
         <div class="roster-box">
           <table class="roster">
             <thead>
-              <tr><th>NO.</th><th>英雄</th><th class="r">英文</th><th></th></tr>
+              <tr>
+                <th>NO.</th>
+                <th>英雄</th>
+                <th class="r sortable on" data-sort="wr">ResG</th>
+                <th class="r sortable" data-sort="hexwr">HEX</th>
+                <th class="r sortable" data-sort="pick">出场</th>
+                <th class="r sortable" data-sort="games">场次</th>
+                <th></th>
+              </tr>
             </thead>
             <tbody id="heroList"></tbody>
           </table>
@@ -878,6 +947,55 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
               <tr><td colspan="7"><div class="empty-hint">还没选英雄。</div></td></tr>
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section class="card s12" id="sec-hexbox">
+        <div class="tab"><i>05B</i>HEXBOX</div>
+        <h2>英雄数据查询 <u>HERO LOOKUP · TWO SOURCES</u></h2>
+
+        <div class="book-head">
+          <div class="book-who">
+            <b id="hbHero">选个英雄</b>
+            <span id="hbMeta">ResG · HexBox 双信源对照</span>
+          </div>
+          <div class="book-tabs" id="hbSource">
+            <button data-src="both" class="on">两源</button>
+            <button data-src="resg">ResG</button>
+            <button data-src="hexbox">HexBox</button>
+          </div>
+        </div>
+
+        <div class="hb-ctrl">
+          <div class="frow" id="hbFilter">
+            <button data-g="0" class="on">全部场次</button>
+            <button data-g="300">300+</button>
+            <button data-g="1500">1500+</button>
+            <button data-g="6000">6000+</button>
+            <input id="hbQuery" class="fsearch" placeholder="搜装备名 / 符文" spellcheck="false">
+          </div>
+          <div class="frow">
+            <button id="hbRefresh" class="sep">刷新 HexBox 数据</button>
+            <em id="hbStatus" class="hb-status"></em>
+          </div>
+        </div>
+
+        <div class="hb-grid">
+          <div>
+            <div class="pick-cap">出装对照
+              <div class="sorttabs" id="hbSort">
+                <button data-sort="games" class="on">按场次</button>
+                <button data-sort="wr">按胜率</button>
+              </div>
+            </div>
+            <div id="hbBuilds"><div class="empty-hint">选个英雄开始查询。</div></div>
+          </div>
+          <div>
+            <div class="pick-cap">HexBox · 天命局
+              <em id="hbDestinyMeta"></em>
+            </div>
+            <div id="hbDestiny"><div class="empty-hint">暂无 HexBox 数据。</div></div>
+          </div>
         </div>
       </section>
 

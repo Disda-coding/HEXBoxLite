@@ -6,6 +6,7 @@ pub mod aliases;
 pub mod catalog;
 pub mod config;
 pub mod datasource;
+pub mod hexbox;
 pub mod detector_probe;
 pub mod hero_pick;
 pub mod locator;
@@ -171,6 +172,9 @@ pub fn run() -> Result<()> {
             hero_detail,
             hero_items,
             manual_ocr,
+            hexbox_status,
+            hexbox_hero,
+            hexbox_refresh,
             toggle_overlay,
             debug_capture,
             show_overlay_window,
@@ -226,10 +230,24 @@ fn get_state(state: tauri::State<'_, Shared>) -> serde_json::Value {
         .map(|c| {
             c.champions
                 .iter()
-                .map(|h| serde_json::json!({
-                    "id": h.id, "name": h.name, "title": h.title, "alias": h.alias,
-                    "wr": h.wr, "tier": h.tier
-                }))
+                .map(|h| {
+                    // 名册页双信源：ResG 全局胜率 + 竞品 HexBox 胜率/出场率/场次
+                    let hb = hexbox::roster_for(&h.name);
+                    let (hex_wr, hex_pr, hex_games) = match hb {
+                        Some(r) => (
+                            Some(r.win_rate),
+                            Some(r.pick_rate),
+                            Some(r.games),
+                        ),
+                        None => (None, None, None),
+                    };
+                    serde_json::json!({
+                        "id": h.id, "name": h.name, "title": h.title, "alias": h.alias,
+                        "wr": h.wr, "tier": h.tier,
+                        "hex_wr": hex_wr, "hex_pr": hex_pr, "hex_games": hex_games,
+                        "hex_delta": hex_wr.map(|x| x - h.wr),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -418,6 +436,40 @@ fn hero_detail(state: tauri::State<'_, Shared>, hero_id: u64) -> Option<serde_js
         "rows": rows,
         "recs": recs,
         "items": { "resg": pack(resg_items), "hex": pack(hex_items), "order": order, "combos": combos },
+    }))
+}
+
+/// HexBox 信源状态：缓存元信息 + 是否找到竞品安装目录
+#[tauri::command]
+fn hexbox_status() -> serde_json::Value {
+    let dir = config::data_dir();
+    let info = hexbox::destiny_cache_info(&dir);
+    serde_json::json!({
+        "cache": info.clone(),
+        "snapshot": info.as_ref().map(|v| v.get("source").and_then(|s| s.as_str()) == Some("snapshot")).unwrap_or(false),
+        "install_dir": hexbox::hexbox_install_dir().map(|p| p.to_string_lossy().to_string()),
+        "endpoint": "https://box.hexdata.com.cn/v1/web/hexdata/destiny.json",
+    })
+}
+
+/// HexBox 英雄查询：公开 destiny.json（线上缓存）+ 竞品随附公式出装
+#[tauri::command]
+fn hexbox_hero(hero_id: u64) -> Result<serde_json::Value, String> {
+    let dir = config::data_dir();
+    let d = hexbox::load_destiny(&dir).map_err(|e| e.to_string())?;
+    let formulas = hexbox::load_formula_builds().unwrap_or_default();
+    Ok(hexbox::hero_view(&d, hero_id, &formulas))
+}
+
+/// 刷新 HexBox 公开数据（只访问公开端点，失败回退缓存）
+#[tauri::command]
+fn hexbox_refresh() -> Result<serde_json::Value, String> {
+    let dir = config::data_dir();
+    let d = hexbox::refresh_destiny(&dir, true).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "patch": d.patch,
+        "generated_at": d.generated_at,
+        "heroes": d.heroes.len(),
     }))
 }
 

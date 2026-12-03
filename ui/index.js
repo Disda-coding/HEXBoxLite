@@ -116,46 +116,87 @@
   }
 
   let heroSig = '';
+  let rosterSrc = 'both';   // both | resg | hexbox
+  let rosterSort = 'wr';    // wr | hexwr | pick | games
+
+  /** 大数字压成「万」，名册场次列够窄 */
+  function fmtWan(n) {
+    if (n == null) return '—';
+    return n >= 10000 ? (n / 10000).toFixed(n >= 1000000 ? 0 : 1) + '万' : String(n);
+  }
+
+  /** 名册单元格：胜率类数值，缺失给 —，非当前信源给 dim */
+  function wrCell(cls, v, dim, title) {
+    const na = v == null || isNaN(v);
+    const k = [ 'wr', cls, na ? 'na' : '', dim ? 'dim' : '' ].filter(Boolean).join(' ');
+    return `<td class="${k}"${title ? ` title="${esc(title)}"` : ''}>${na ? '—' : pct(v)}</td>`;
+  }
 
   function renderHeroes(force) {
     const body = $('heroList');
     if (!body) return;
     const cur = (state && state.engine && state.engine.detected_hero) || '';
-    const sig = `${heroFilter}|${heroes.length}|${cur}`;
+    const sig = `${heroFilter}|${heroes.length}|${cur}|${rosterSrc}|${rosterSort}`;
     if (!force && sig === heroSig) return;
     heroSig = sig;
     const q = normKey(heroFilter);
-    const shown = heroes
+
+    const sortVal = (h) => {
+      if (rosterSort === 'hexwr') return h.hex_wr == null ? -1 : h.hex_wr;
+      if (rosterSort === 'pick') return h.hex_pr == null ? -1 : h.hex_pr;
+      if (rosterSort === 'games') return h.hex_games == null ? -1 : h.hex_games;
+      return h.wr == null ? -1 : h.wr;
+    };
+
+    let shown = heroes
       .map((h) => ({ h, s: heroScore(h, q) }))
       .filter((x) => !q || x.s > 0)
-      .sort((a, b) => (q ? b.s - a.s || (b.h.wr || 0) - (a.h.wr || 0) : 0))
+      .sort((a, b) => (q ? b.s - a.s || sortVal(b.h) - sortVal(a.h) : sortVal(b.h) - sortVal(a.h)))
       .slice(0, 60)
       .map((x) => x.h);
+
+    // 搜索时按匹配度排；无搜索时允许表格排序影响顺序
+    const dimResg = rosterSrc === 'hexbox';
+    const dimHex = rosterSrc === 'resg';
 
     let html = '';
 
     if (q) {
-      html += `<tr data-id="__clear"><td class="idx">✕</td><td class="nm" colspan="2">取消指定，回到自动</td><td class="chev">›</td></tr>`;
+      html += `<tr data-id="__clear"><td class="idx">✕</td><td class="nm" colspan="5">取消指定，回到自动</td><td class="chev">›</td></tr>`;
     }
 
     shown.forEach((h, i) => {
       const pick = cur !== '' && String(h.id) === String(cur);
+      const gamesTip = h.hex_games != null ? `HexBox ${fmtN2(h.hex_games)} 场` : 'HexBox 无此英雄数据';
       html +=
         `<tr data-id="${esc(h.id)}" class="${pick ? 'cur' : ''}">` +
         `<td class="idx">${String(i + 1).padStart(2, '0')}</td>` +
-        `<td class="nm">${mark(h.name, q)}<em>${esc(h.title || '')}</em></td>` +
-        `<td class="al">${mark(h.alias || '', q)}</td>` +
+        `<td class="nm" title="${esc(h.alias || '')}">${mark(h.name, q)}<em>${esc(h.title || '')}</em></td>` +
+        wrCell('resg', h.wr, dimResg, 'ResG 全局胜率') +
+        wrCell('hex', h.hex_wr, dimHex, gamesTip) +
+        `<td class="pr${dimHex ? ' dim' : ''}${h.hex_pr == null ? ' na' : ''}" title="HexBox 出场率">${h.hex_pr == null ? '—' : pct(h.hex_pr)}</td>` +
+        `<td class="pr${dimHex ? ' dim' : ''}${h.hex_games == null ? ' na' : ''}" title="${esc(gamesTip)}">${fmtWan(h.hex_games)}</td>` +
         `<td class="chev">›</td>` +
         `</tr>`;
     });
 
     if (!shown.length) {
-      html += `<tr><td colspan="4"><div class="empty-hint">${
+      html += `<tr><td colspan="7"><div class="empty-hint">${
         heroes.length ? `没这号人。「${esc(heroFilter.trim())}」换个叫法试试。` : '还没数据，先拉一次。'
       }</div></td></tr>`;
     }
 
     body.innerHTML = html;
+
+    const lg = $('rosterLegend');
+    if (lg) {
+      const n = heroes.filter((h) => h.hex_wr != null).length;
+      lg.textContent = rosterSrc === 'resg'
+        ? 'ResG 全局胜率 · 点表头排序'
+        : rosterSrc === 'hexbox'
+          ? 'HexBox 胜率 / 出场率 / 场次 · 点表头排序'
+          : `两源对照 · HexBox 覆盖 ${n}/${heroes.length} 人 · 点表头排序`;
+    }
 
     body.querySelectorAll('tr[data-id]').forEach((tr) => {
       tr.addEventListener('click', async () => {
@@ -308,6 +349,150 @@
     $('inScale').value = s.overlay_scale;
   }
 
+  /* ---------- HexBox 双信源英雄查询 ---------- */
+  let hbHeroId = null;
+  let hbData = null;
+  let hbBook = null;
+  let hbSrc = 'both';
+  let hbSort = 'games';
+  let hbMinGames = 0;
+  let hbQuery = '';
+
+  async function loadHexbox(id, book) {
+    hbHeroId = id;
+    hbBook = book;
+    try {
+      hbData = await T.core.invoke('hexbox_hero', { heroId: id });
+    } catch (e) {
+      hbData = null;
+      $('hbDestiny').innerHTML = `<div class="empty-hint">HexBox 数据未就绪：${esc(String((e && e.message) || e))}</div>`;
+    }
+    renderHexbox();
+  }
+
+  function pct2(v) { return (Number(v || 0) * 100).toFixed(1) + '%'; }
+  function fmtN2(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+
+  function renderHexbox() {
+    const hero = hbBook && hbBook.hero;
+    $('hbHero').textContent = hero ? hero.name : (hbHeroId || '选个英雄');
+    const stamp = hbData && hbData.destiny
+      ? `HexBox patch ${hbData.destiny.patch || '—'} · 生成 ${String(hbData.destiny.generated_at || '').slice(0, 10)}`
+      : 'ResG · HexBox 双信源对照';
+    $('hbMeta').textContent = hero
+      ? `${hero.title || ''} · ${stamp}`
+      : stamp;
+
+    const resg = (hbBook && hbBook.items && hbBook.items.resg) || [];
+    const combos = (hbBook && hbBook.items && hbBook.items.combos) || [];
+    const formula = hbData && hbData.formula;
+    const destiny = hbData && hbData.destiny;
+
+    // 按装备名合并成「同一条装备 × 两个信源」的对照行，而不是两源混排
+    const byName = new Map();
+    const put = (name, side, wr, games, label) => {
+      if (!name) return;
+      const key = String(name).trim();
+      if (!key) return;
+      let r = byName.get(key);
+      if (!r) { r = { name: key, resg: null, hex: null }; byName.set(key, r); }
+      const prev = r[side];
+      // 同一件装备可能出现多次（出门 + 核心），保留有数值的那条
+      if (!prev || (prev.wr == null && wr != null)) r[side] = { wr, games, label };
+    };
+    if (hbSrc !== 'hexbox') {
+      resg.forEach((it) => put(it.name, 'resg', it.wr, it.games, 'ResG'));
+    }
+    if (hbSrc !== 'resg') {
+      if (formula) {
+        (formula.starter || []).forEach((it) => put(it.name, 'hex', null, null, 'HexBox·出门'));
+        (formula.core || []).forEach((it) => put(it.name, 'hex', null, null, 'HexBox·核心'));
+      }
+      if (destiny && destiny.items) {
+        destiny.items.forEach((it) => put(it.name, 'hex', it.wr, it.games, 'HexBox·天命'));
+      }
+    }
+
+    const gamesOf = (side) => (side && side.games) || 0;
+    const wrOf = (side) => (side && side.wr != null ? side.wr : -1);
+    const q = hbQuery.trim().toLowerCase();
+    let rows = [...byName.values()]
+      .filter((r) => !q || r.name.toLowerCase().includes(q))
+      .filter((r) => Math.max(gamesOf(r.resg), gamesOf(r.hex)) >= hbMinGames);
+    if (hbSort === 'wr') {
+      rows.sort((a, b) => Math.max(wrOf(b.resg), wrOf(b.hex)) - Math.max(wrOf(a.resg), wrOf(a.hex)));
+    } else {
+      rows.sort((a, b) => Math.max(gamesOf(b.resg), gamesOf(b.hex)) - Math.max(gamesOf(a.resg), gamesOf(a.hex)));
+    }
+
+    const dimResg = hbSrc === 'hexbox';
+    const dimHex = hbSrc === 'resg';
+    const cell = (side, dim, tip) => {
+      const na = !side || side.wr == null;
+      const cls = [ 'num', na ? 'na' : '', dim ? 'dim' : '' ].filter(Boolean).join(' ');
+      const txt = na ? '—' : pct2(side.wr);
+      const sub = side && side.games != null ? `<small>${fmtN2(side.games)}</small>` : '';
+      return `<span class="${cls}" title="${esc(tip)}">${txt}${sub}</span>`;
+    };
+
+    let html = '<div class="hb-list"><div class="hb-row hd"><span class="no">#</span><span>装备</span>' +
+      '<span class="num">ResG</span><span class="num">HexBox</span></div>';
+    if (!rows.length) html += '<div class="empty-hint">这个筛选下没有数据。</div>';
+    rows.slice(0, 40).forEach((r, i) => {
+      const tag = (r.hex && r.hex.label) || (r.resg && r.resg.label) || '';
+      html += `<div class="hb-row"><span class="no">${String(i + 1).padStart(2, '0')}</span>` +
+        `<span class="nm" title="${esc(tag)}">${esc(r.name)}</span>` +
+        cell(r.resg, dimResg, 'ResG 出装胜率') +
+        cell(r.hex, dimHex, tag || 'HexBox 数据') +
+        `</div>`;
+    });
+    html += '</div>';
+    $('hbBuilds').innerHTML = html;
+
+    // 右栏：天命局元数据 + 阶段 + 公式出装 chips
+    let dhtml = '';
+    if (destiny) {
+      dhtml += `<div class="hb-note">拿到 <b>${esc(destiny.augment_id || '天命符文')}</b> 后，本英雄 ${fmtN2(destiny.games)} 局 / 胜率 ${pct2(destiny.wr)}；` +
+        `未拿到 ${fmtN2(destiny.without_games)} 局。</div>`;
+      dhtml += `<div class="hb-sec">分阶段</div>`;
+      (destiny.stages || []).forEach((s) => {
+        dhtml += `<div class="hb-row"><span class="no">${s.stage}</span><span class="nm">第 ${s.stage} 轮</span>` +
+          `<span class="src"></span><span class="num">${pct2(s.wr)}<small>${fmtN2(s.games)}</small></span></div>`;
+      });
+      if (destiny.recommended_item) {
+        dhtml += `<div class="hb-sec">天命武器推荐</div><div class="hb-chip core">${esc(destiny.recommended_item.name)}</div>`;
+      }
+    }
+    if (formula) {
+      dhtml += `<div class="hb-sec">HexBox 公式出装 · ${esc(formula.hero_name || '')}</div>`;
+      dhtml += `<div class="hb-note">出门：${(formula.starter || []).map((i) => `<span class="hb-chip">${esc(i.name)}</span>`).join('')}</div>`;
+      dhtml += `<div class="hb-note">核心：${(formula.core || []).map((i) => `<span class="hb-chip core">${esc(i.name)}</span>`).join('')}</div>`;
+    }
+    if (combos.length) {
+      dhtml += `<div class="hb-sec">ResG 五件套 · 按胜率</div>`;
+      combos.slice(0, 3).forEach((c) => {
+        dhtml += `<div class="hb-note">${(c.names || []).map(esc).join(' → ')} · <b>${pct2(c.wr)}</b> <small>${fmtN2(c.games)} 场</small></div>`;
+      });
+    }
+    $('hbDestiny').innerHTML = dhtml || '<div class="empty-hint">暂无 HexBox 数据。</div>';
+  }
+
+  async function initHexbox() {
+    try {
+      const st = await T.core.invoke('hexbox_status');
+      const c = st.cache;
+      if (!c) {
+        $('hbStatus').textContent = 'HexBox 未缓存 · 点刷新拉取公开数据';
+      } else if (st.snapshot) {
+        $('hbStatus').textContent = `HexBox 内置快照 · patch ${c.patch || '—'} · ${c.heroes || 0} 英雄 · 点刷新更新`;
+      } else {
+        $('hbStatus').textContent = `HexBox 缓存 · patch ${c.patch || '—'} · ${c.heroes || 0} 英雄`;
+      }
+    } catch (e) {
+      $('hbStatus').textContent = 'HexBox 状态读取失败';
+    }
+  }
+
   /* ---------- 英雄账本 ---------- */
   let bookHeroId = null;
   let bookData = null;
@@ -404,6 +589,7 @@
     bookHeroId = key;
     bookData = d;
     renderBook();
+    loadHexbox(Number(key), d);
   }
 
   function renderBook() {
@@ -639,6 +825,42 @@
     });
   });
 
+  /* ---------- HexBox 查询控件 ---------- */
+  document.querySelectorAll('#hbSource button').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#hbSource button').forEach((x) => x.classList.toggle('on', x === b));
+      hbSrc = b.getAttribute('data-src');
+      renderHexbox();
+    });
+  });
+  document.querySelectorAll('#hbSort button').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#hbSort button').forEach((x) => x.classList.toggle('on', x === b));
+      hbSort = b.getAttribute('data-sort');
+      renderHexbox();
+    });
+  });
+  document.querySelectorAll('#hbFilter button[data-g]').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#hbFilter button[data-g]').forEach((x) => x.classList.toggle('on', x === b));
+      hbMinGames = Number(b.getAttribute('data-g')) || 0;
+      renderHexbox();
+    });
+  });
+  $('hbQuery').addEventListener('input', (ev) => { hbQuery = ev.target.value; renderHexbox(); });
+  $('hbRefresh').onclick = async () => {
+    $('hbStatus').textContent = '拉取中…';
+    try {
+      const r = await T.core.invoke('hexbox_refresh');
+      $('hbStatus').textContent = `已更新：patch ${r.patch} · ${r.heroes} 英雄`;
+      if (hbHeroId) await loadHexbox(hbHeroId, hbBook);
+      await initHexbox();
+    } catch (e) {
+      $('hbStatus').textContent = '刷新失败：' + String((e && e.message) || e);
+    }
+  };
+  initHexbox();
+
   /* ---------- 侧栏导航 ---------- */
   document.querySelectorAll('#nav a').forEach((a) => {
     a.addEventListener('click', () => {
@@ -654,7 +876,7 @@
     $('crumbSec').textContent = a.textContent.replace(/^\d\d/, '').trim();
   }
 
-  const sections = ['sec-machine', 'sec-hands', 'sec-hero', 'sec-data', 'sec-book', 'sec-knobs', 'sec-frame', 'sec-log'];
+  const sections = ['sec-machine', 'sec-hands', 'sec-hero', 'sec-data', 'sec-book', 'sec-hexbox', 'sec-knobs', 'sec-frame', 'sec-log'];
   let ticking = false;
   $('main').addEventListener('scroll', () => {
     if (ticking) return;
@@ -674,6 +896,31 @@
 
   /* ---------- 交互 ---------- */
   $('heroSearch').addEventListener('input', (ev) => { heroFilter = ev.target.value; renderHeroes(); });
+
+  /* 名册：信源切换 + 表头排序（对齐竞品名册页口径：胜率 / 出场率 / 场次） */
+  const setRosterSort = (key) => {
+    rosterSort = key;
+    document.querySelectorAll('table.roster thead th.sortable')
+      .forEach((x) => x.classList.toggle('on', x.getAttribute('data-sort') === key));
+    renderHeroes(true);
+  };
+  document.querySelectorAll('#rosterSource button').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#rosterSource button').forEach((x) => x.classList.toggle('on', x === b));
+      rosterSrc = b.getAttribute('data-src');
+      // 切到单信源时，排序跟着该信源走，避免「按 HexBox 排却看着 ResG 列」
+      if (rosterSrc === 'hexbox' && rosterSort === 'wr') { setRosterSort('hexwr'); return; }
+      if (rosterSrc === 'resg' && rosterSort !== 'wr') { setRosterSort('wr'); return; }
+      renderHeroes(true);
+    });
+  });
+  document.querySelectorAll('table.roster thead th.sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const key = th.getAttribute('data-sort');
+      if (rosterSrc === 'resg' && key !== 'wr') return;   // ResG 口径下只有它自己有数
+      setRosterSort(key);
+    });
+  });
 
   $('btnToggle').onclick = async () => { await T.core.invoke('toggle_overlay'); refreshState(); };
 
