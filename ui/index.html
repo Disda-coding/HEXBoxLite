@@ -579,6 +579,7 @@ table.book.only-resg th:nth-child(4),table.book.only-resg td:nth-child(4){displa
 
 /* ---- 表单 ---- */
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:0 26px;}
+.field.wide{grid-column:1/-1;}
 .field{display:grid;grid-template-columns:88px minmax(0,1fr);align-items:center;gap:10px;
   padding:6px 0;border-bottom:1px dotted rgba(23,19,14,.22);}
 .field > label{font-size:11px;color:var(--ink-2);letter-spacing:.1em;}
@@ -596,6 +597,8 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
   background-size:5px 5px,5px 5px;background-repeat:no-repeat;}
 .inl{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--ink-3);letter-spacing:.08em;}
 .inl .inp{width:72px;}
+/* 下拉框不跟数字输入一样定死 72px，整行时要能撑开 */
+.inl select.inp{width:auto;flex:1 1 auto;min-width:0;}
 
 .switch{display:inline-flex;align-items:center;gap:9px;cursor:pointer;}
 .switch input{position:absolute;opacity:0;width:0;height:0;}
@@ -780,6 +783,7 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
               <div><dt>识别框</dt><dd id="kvRects">—</dd></div>
               <div><dt>匹配阈值</dt><dd id="kvCutoff">—</dd></div>
               <div><dt>确认门槛</dt><dd id="kvConfirm">—</dd></div>
+              <div><dt>抓屏</dt><dd id="kvCapture">—</dd></div>
             </dl>
           </div>
         </div>
@@ -1059,6 +1063,14 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
               <span class="track"><span class="knob"></span></span>
               <span class="txt">换分辨率也不用调框</span>
             </label>
+          </div>
+          <div class="field wide">
+            <label>抓屏方式</label>
+            <div class="inl"><select class="inp" id="selCapture">
+              <option value="auto">自动 · GDI 为主，拿到纯黑帧才转 WGC</option>
+              <option value="gdi">只用 GDI（老路径，零额外开销）</option>
+              <option value="wgc">只用 WGC（独占全屏 / GDI 黑屏时更稳）</option>
+            </select></div>
           </div>
           <div class="field" style="border:0">
             <label></label>

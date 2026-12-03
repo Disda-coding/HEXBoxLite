@@ -421,6 +421,10 @@ pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
 
     // 游戏不在前台就停手：否则会把桌面上的窗口文字当成三选一
     if !capture::game_active() {
+        // 游戏退出了就把 WGC 会话放掉，别一直占着抓屏（切回桌面也顺手释放）
+        if capture::game_window().is_none() {
+            crate::wgc::release();
+        }
         let vis = {
             let mut e = state.engine.lock().unwrap();
             e.in_round = false;

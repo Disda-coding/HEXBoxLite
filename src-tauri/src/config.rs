@@ -33,6 +33,8 @@ pub struct Settings {
     pub debug_dir: Option<PathBuf>,
     /// 用卡牌检测器自动定位三张卡（本机有 own-card-detector.onnx 时生效），关闭则用固定坐标
     pub use_detector: bool,
+    /// 抓屏方式：auto（GDI 为主，纯黑帧转 WGC）/ gdi / wgc
+    pub capture_backend: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -60,6 +62,7 @@ impl Default for Settings {
             overlay_scale: 1.0,
             debug_dir: None,
             use_detector: true,
+            capture_backend: "auto".into(),
         }
     }
 }

@@ -1,5 +1,12 @@
-//! GDI 屏幕区域截图（物理像素），以及游戏窗口定位。
+//! 屏幕区域截图（物理像素），以及游戏窗口定位。
+//!
+//! 主路径是 GDI `BitBlt`（快、零依赖），但独占全屏 / 硬件叠加场景下会拿到纯黑帧。
+//! 所以 [`capture_rect`] 是个带兜底的入口：GDI 正常就直接用，拿到纯黑再走
+//! [`crate::wgc`]（Windows Graphics Capture）。抓屏方式可以在设置里固定成 GDI 或 WGC。
 use anyhow::{anyhow, Result};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -55,10 +62,20 @@ pub fn game_active() -> bool {
     }
 }
 
-/// 游戏窗口客户区在屏幕上的原点与尺寸；找不到或最小化时返回 None
-pub fn game_client_rect() -> Option<(i32, i32, i32, i32)> {
+/// 客户端（大厅/选人界面）窗口：LeagueClient 的窗口类名固定为 RCLIENT
+pub fn client_window() -> Option<HWND> {
     unsafe {
-        let hwnd = game_window()?;
+        let cls: Vec<u16> = "RCLIENT\0".encode_utf16().collect();
+        let hwnd = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()).ok()?;
+        if hwnd.is_invalid() {
+            return None;
+        }
+        Some(hwnd)
+    }
+}
+
+fn rect_of(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
         if IsIconic(hwnd).as_bool() {
             return None;
         }
@@ -74,8 +91,18 @@ pub fn game_client_rect() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-/// 截取屏幕上的一块矩形（物理像素坐标）
-pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
+/// 客户端窗口客户区；用来把选人浮层贴到它旁边
+pub fn client_rect() -> Option<(i32, i32, i32, i32)> {
+    rect_of(client_window()?)
+}
+
+/// 游戏窗口客户区在屏幕上的原点与尺寸；找不到或最小化时返回 None
+pub fn game_client_rect() -> Option<(i32, i32, i32, i32)> {
+    rect_of(game_window()?)
+}
+
+/// 截取屏幕上的一块矩形（物理像素坐标），纯 GDI 路径
+pub fn capture_rect_gdi(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
     if w <= 0 || h <= 0 {
         return Err(anyhow!("非法截图尺寸 {}x{}", w, h));
     }
@@ -121,5 +148,285 @@ pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
         let _ = DeleteDC(mem);
         ReleaseDC(None, hdc);
         out
+    }
+}
+
+// ---------------- 抓屏后端选择与兜底 ----------------
+
+/// 抓屏方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// 先 GDI，纯黑帧再转 WGC
+    Auto,
+    /// 只用 GDI
+    Gdi,
+    /// 只用 WGC
+    Wgc,
+}
+
+impl Backend {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "gdi" => Backend::Gdi,
+            "wgc" => Backend::Wgc,
+            _ => Backend::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Backend::Auto => "auto",
+            Backend::Gdi => "gdi",
+            Backend::Wgc => "wgc",
+        }
+    }
+}
+
+const B_AUTO: u8 = 0;
+const B_GDI: u8 = 1;
+const B_WGC: u8 = 2;
+
+static BACKEND: AtomicU8 = AtomicU8::new(B_AUTO);
+/// 最近一次真正拿到帧的后端：0 = GDI，1 = WGC
+static LAST_USED: AtomicU8 = AtomicU8::new(0);
+static GDI_OK: AtomicU64 = AtomicU64::new(0);
+static GDI_BLANK: AtomicU64 = AtomicU64::new(0);
+static WGC_OK: AtomicU64 = AtomicU64::new(0);
+static WGC_FAIL: AtomicU64 = AtomicU64::new(0);
+
+/// 纯黑帧之后多久才允许再试一次 WGC，避免一屏黑就一直重试
+const WGC_RETRY_GAP: Duration = Duration::from_millis(800);
+static LAST_WGC_TRY: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn set_backend(b: Backend) {
+    BACKEND.store(
+        match b {
+            Backend::Auto => B_AUTO,
+            Backend::Gdi => B_GDI,
+            Backend::Wgc => B_WGC,
+        },
+        Ordering::Relaxed,
+    );
+    if b == Backend::Gdi {
+        crate::wgc::release();
+    }
+}
+
+pub fn backend() -> Backend {
+    match BACKEND.load(Ordering::Relaxed) {
+        B_GDI => Backend::Gdi,
+        B_WGC => Backend::Wgc,
+        _ => Backend::Auto,
+    }
+}
+
+/// 抓屏现状，给控制台「机器状态」用
+pub struct CaptureReport {
+    /// 设置值：auto / gdi / wgc
+    pub mode: &'static str,
+    /// 最近一次成功取帧用的后端：GDI / WGC
+    pub last: &'static str,
+    pub wgc_available: bool,
+    pub wgc_active: bool,
+    pub gdi_ok: u64,
+    pub gdi_blank: u64,
+    pub wgc_ok: u64,
+    pub wgc_fail: u64,
+    pub wgc_error: Option<String>,
+    pub wgc_ms: f64,
+}
+
+pub fn report() -> CaptureReport {
+    let (wgc_available, _frames, wgc_error, wgc_ms) = crate::wgc::status();
+    CaptureReport {
+        mode: backend().as_str(),
+        last: if LAST_USED.load(Ordering::Relaxed) == 1 { "WGC" } else { "GDI" },
+        wgc_available: wgc_available || crate::wgc::available(),
+        wgc_active: crate::wgc::active(),
+        gdi_ok: GDI_OK.load(Ordering::Relaxed),
+        gdi_blank: GDI_BLANK.load(Ordering::Relaxed),
+        wgc_ok: WGC_OK.load(Ordering::Relaxed),
+        wgc_fail: WGC_FAIL.load(Ordering::Relaxed),
+        wgc_error,
+        wgc_ms,
+    }
+}
+
+/// 抓屏现状的 JSON 形式（给前端 get_state 用）
+pub fn report_json() -> serde_json::Value {
+    let r = report();
+    serde_json::json!({
+        "mode": r.mode,
+        "last": r.last,
+        "wgc_available": r.wgc_available,
+        "wgc_active": r.wgc_active,
+        "gdi_ok": r.gdi_ok,
+        "gdi_blank": r.gdi_blank,
+        "wgc_ok": r.wgc_ok,
+        "wgc_fail": r.wgc_fail,
+        "wgc_error": r.wgc_error,
+        "wgc_ms": (r.wgc_ms * 10.0).round() / 10.0,
+    })
+}
+
+/// 判断一帧是不是「GDI 拿不到画面」的典型结果：整块纯黑或纯单色。
+///
+/// 采样而不是逐像素，单帧 ~3.7MP 全扫会白扔几毫秒；这里 4000 个采样点足够区分
+/// 「真的黑屏」和「画面偏暗」（三选一面板底色就挺暗，但仍有渐变和文字）。
+pub fn looks_blank(img: &RgbImage) -> bool {
+    let total = img.width as usize * img.height as usize;
+    if total == 0 || img.data.len() < total * 3 {
+        return true;
+    }
+    let samples = 4000usize;
+    let step = (total / samples).max(1);
+    let mut n = 0usize;
+    let mut dark = 0usize;
+    let mut min_l = 255u8;
+    let mut max_l = 0u8;
+    let mut i = 0usize;
+    while i < total {
+        let p = i * 3;
+        let (r, g, b) = (img.data[p], img.data[p + 1], img.data[p + 2]);
+        let l = r.max(g).max(b);
+        if l <= 10 {
+            dark += 1;
+        }
+        min_l = min_l.min(l);
+        max_l = max_l.max(l);
+        n += 1;
+        i += step;
+    }
+    if n == 0 {
+        return true;
+    }
+    let dark_ratio = dark as f64 / n as f64;
+    // 纯黑：采样里几乎没有亮像素
+    if dark_ratio > 0.995 {
+        return true;
+    }
+    // 纯单色（可能是 DWM 全黑/全灰占位）：亮度完全没有起伏
+    max_l.saturating_sub(min_l) < 4
+}
+
+/// 抓取屏幕区域，按设置自动选择后端。
+pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
+    match backend() {
+        Backend::Gdi => {
+            let img = capture_rect_gdi(x, y, w, h)?;
+            GDI_OK.fetch_add(1, Ordering::Relaxed);
+            LAST_USED.store(0, Ordering::Relaxed);
+            Ok(img)
+        }
+        Backend::Wgc => {
+            let img = crate::wgc::capture_rect(x, y, w, h)?;
+            WGC_OK.fetch_add(1, Ordering::Relaxed);
+            LAST_USED.store(1, Ordering::Relaxed);
+            Ok(img)
+        }
+        Backend::Auto => capture_auto(x, y, w, h),
+    }
+}
+
+fn capture_auto(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
+    let gdi = capture_rect_gdi(x, y, w, h);
+    let blank = match &gdi {
+        Ok(img) => looks_blank(img),
+        Err(_) => true,
+    };
+    if !blank {
+        GDI_OK.fetch_add(1, Ordering::Relaxed);
+        LAST_USED.store(0, Ordering::Relaxed);
+        return gdi;
+    }
+    if let Ok(_) = &gdi {
+        GDI_BLANK.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // 纯黑帧才走 WGC；限流避免一屏黑就每 300ms 建一次会话
+    let now = Instant::now();
+    let mut last = LAST_WGC_TRY.lock().unwrap_or_else(|e| e.into_inner());
+    let cooled = last.map(|t| now.duration_since(t) >= WGC_RETRY_GAP).unwrap_or(true);
+    if !cooled {
+        return gdi;
+    }
+    *last = Some(now);
+    drop(last);
+
+    match crate::wgc::capture_rect(x, y, w, h) {
+        Ok(img) => {
+            WGC_OK.fetch_add(1, Ordering::Relaxed);
+            LAST_USED.store(1, Ordering::Relaxed);
+            log::debug!("GDI 纯黑帧，已改用 WGC 抓屏（{}x{}）", w, h);
+            Ok(img)
+        }
+        Err(e) => {
+            WGC_FAIL.fetch_add(1, Ordering::Relaxed);
+            LAST_USED.store(0, Ordering::Relaxed);
+            log::debug!("WGC 兜底失败: {e}");
+            // WGC 也不行就把 GDI 的结果原样交回，行为与改造前一致
+            gdi
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> RgbImage {
+        let mut data = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                data.extend_from_slice(&f(x, y));
+            }
+        }
+        RgbImage { width: w, height: h, data }
+    }
+
+    #[test]
+    fn pure_black_is_blank() {
+        let im = img(200, 120, |_, _| [0, 0, 0]);
+        assert!(looks_blank(&im));
+    }
+
+    #[test]
+    fn uniform_color_is_blank() {
+        // DWM 占位 / 全灰也要算拿不到画面
+        let im = img(200, 120, |_, _| [128, 128, 128]);
+        assert!(looks_blank(&im));
+    }
+
+    #[test]
+    fn dark_but_varied_is_not_blank() {
+        // 三选一面板底色偏暗，但有渐变，不能被误判成黑屏
+        let im = img(200, 120, |x, y| {
+            let l = 18 + ((x / 8 + y / 8) % 12) as u8;
+            [l, l / 2, l / 3]
+        });
+        assert!(!looks_blank(&im));
+    }
+
+    #[test]
+    fn normal_frame_is_not_blank() {
+        let im = img(200, 120, |x, y| [(x % 251) as u8, (y % 241) as u8, ((x + y) % 233) as u8]);
+        assert!(!looks_blank(&im));
+    }
+
+    #[test]
+    fn empty_image_is_blank() {
+        let im = RgbImage { width: 0, height: 0, data: vec![] };
+        assert!(looks_blank(&im));
+    }
+
+    #[test]
+    fn backend_parse_roundtrip() {
+        assert_eq!(Backend::parse("AUTO"), Backend::Auto);
+        assert_eq!(Backend::parse(" gdi "), Backend::Gdi);
+        assert_eq!(Backend::parse("wgc"), Backend::Wgc);
+        // 老配置文件里没有这个字段 / 写了没见过的值，都退回自动
+        assert_eq!(Backend::parse(""), Backend::Auto);
+        assert_eq!(Backend::parse("dxgi"), Backend::Auto);
+        assert_eq!(Backend::Gdi.as_str(), "gdi");
     }
 }

@@ -141,7 +141,7 @@ Catalog
 ### 4.2 流程
 
 ```
-截屏（游戏客户区）
+截屏（游戏客户区；§4.6 GDI 纯黑帧自动转 WGC）
   ↓ 缩到 512×512
 own-card-detector.onnx → 64×64 中心热图 → 取 3 个峰值
   ↓ 几何闸门（必须像三张并排的卡）
@@ -211,6 +211,44 @@ C. 确认后漏检      漏 1 帧仍沿用旧值（hold），不闪
 D. 持续 45%        永远低于单帧门槛，一帧都不计
 E. 手动单帧        min_frames=1，当帧出结果
 ```
+
+### 4.6 抓屏兜底：GDI 打不动就换 WGC
+
+竞品有一条 `wgc_capture.py` 备用路径对付「独占全屏 / DirectX 硬件叠加下 GDI 只能拿到纯黑」。
+HexLite 原来只有 GDI `BitBlt`，这类场景下整条识别链会静默失效（画面全黑 → OCR 空 → 不上屏）。
+现在 `capture::capture_rect` 成了带兜底的统一入口，实现在 `src-tauri/src/wgc.rs`。
+
+| 环节 | 做法 |
+| --- | --- |
+| 主路径 | GDI `BitBlt` + `GetDIBits`，单块 320×180 约 5ms |
+| 判定 | 采样 4000 点：≥99.5% 像素亮度 ≤10，或亮度极差 <4（纯单色）→ 判为拿不到画面 |
+| 兜底 | `Windows.Graphics.Capture`：D3D11 设备 → `CreateFreeThreaded` 帧池 → `TryGetNextFrame` 轮询 |
+| 目标 | 优先 `CreateForWindow(游戏 HWND)`；建不起来（分层窗口/受保护内容）或区域超出客户区 → 退到所在显示器整屏 |
+| 读回 | `CopySubresourceRegion` 只搬需要的子矩形到 staging 纹理再 `Map`，避免整帧 2560×1440 搬一遍 |
+| 开关 | `settings.capture_backend` = `auto`（默认）/ `gdi` / `wgc`，控制台「抓屏方式」可切 |
+
+要点：
+
+1. **不注册 `FrameArrived`**：帧池用 `CreateFreeThreaded`，后台线程不需要 `DispatcherQueue`，
+   直接轮询 `TryGetNextFrame`，省掉 WinRT 事件回调的生命周期与线程亲和问题；
+2. **只搬需要的区域**：整帧 `CopyResource` + 全帧读回实测 85ms/帧，改成子区域拷贝后 5~20ms/帧
+   （2560×1440 上测）；
+3. **限流**：纯黑帧触发兜底后 800ms 内不再重试，避免一屏黑就每轮都建会话；
+4. **会话生命周期**：窗口尺寸变了 / 目标变了 / 抓帧失败一次 → 丢弃会话重建；游戏进程退出时 `release()`；
+5. **首帧丢弃**：新会话第一帧常是空的（DWM 还没合出内容），能拿到第二帧就先丢第一帧；
+6. **失败即回退**：WGC 也不行就把 GDI 的结果原样返回，行为与改造前完全一致（不会因为兜底反而更差）。
+
+实测（`cargo run --example wgc_probe`，2560×1440 屏、LoL 在前台）：
+
+```
+WGC 可用: true
+WGC 整屏(冷): 407ms（含建会话 ~330ms）      已保存 wgc-game.png 960x540，画面正常
+WGC 局部 640x360: 6.3 / 6.0 / 5.4 / 19.6 / 14.9 ms
+GDI 整屏: 115~140ms（同尺寸下 WGC 子区域更快，因为只搬需要的块）
+```
+
+> 已知限制：锁屏 / 关显示器时 DWM 不再合帧，`TryGetNextFrame` 会超时（300ms 上限）；
+> 这时本来也没在对局，轮询会因「游戏不在前台」提前返回，不会持续卡住。
 
 ---
 
@@ -373,6 +411,9 @@ layout = [
 | miss 隐藏阈值 | 8 帧 | `pipeline.rs` |
 | weak 清空阈值 | 6 次 | `pipeline.rs` |
 | 出装窗刷新 | 500ms | `pipeline.rs` |
+| WGC 等帧超时 | 300ms | `wgc.rs` |
+| 纯黑帧判定 | ≥99.5% 采样亮度 ≤10 或极差 <4 | `capture.rs` |
+| WGC 重试间隔 | 800ms | `capture.rs` |
 | 热键 | Shift+F7 显隐 / F8 立即识别 / F9 隐藏 10s | `lib.rs` |
 
 ---

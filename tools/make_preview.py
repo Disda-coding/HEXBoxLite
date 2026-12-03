@@ -200,11 +200,15 @@ def main() -> int:
                          "game_width": 2560, "game_height": 1440,
                          "overlay_offset_y": 24, "overlay_scale": 1.0,
                          "match_cutoff": 78,
-                         "confirm_min_confidence": 0.62, "confirm_min_frames": 2},
+                         "confirm_min_confidence": 0.62, "confirm_min_frames": 2,
+                         "capture_backend": "auto"},
             "catalog": {"patch": cat["meta"]["patch"], "generated_at": cat["meta"].get("generated_at"),
                         "augments": len(cat["augments"]), "champions": len(cat["champions"]),
                         "hex_scored": sum(1 for a in cat["augments"] if a.get("hex_score") is not None)},
             "rects": [],
+            "capture": {"mode": "auto", "last": "GDI", "wgc_available": True, "wgc_active": False,
+                        "gdi_ok": 128, "gdi_blank": 0, "wgc_ok": 0, "wgc_fail": 0,
+                        "wgc_error": None, "wgc_ms": 0.0},
         },
     }
 

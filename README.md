@@ -26,7 +26,8 @@
 ```
 HexLite/
 ├─ src-tauri/           Rust 主程序
-│  ├─ src/capture.rs      GDI 截屏 / 游戏窗口定位（DPI 感知）
+│  ├─ src/capture.rs      截屏入口（GDI 为主，纯黑帧转 WGC）/ 游戏窗口定位
+│  ├─ src/wgc.rs          Windows Graphics Capture 兜底抓屏
 │  ├─ src/preprocess.rs   灰度·对比度拉伸·反色·缩放到高 48
 │  ├─ src/ocr.rs          PP-OCRv5 推理 + CTC 贪心解码
 │  ├─ src/matcher.rs      模糊匹配（分级阈值）

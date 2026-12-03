@@ -18,6 +18,7 @@ pub mod preprocess;
 pub mod recommender;
 pub mod selftest;
 pub mod stability;
+pub mod wgc;
 
 use anyhow::Result;
 use config::Settings;
@@ -77,6 +78,8 @@ pub fn run() -> Result<()> {
     init_logger();
 
     let settings = Settings::load().unwrap_or_default();
+    // 抓屏后端跟着设置走（默认 auto：GDI 为主，纯黑帧转 WGC）
+    capture::set_backend(capture::Backend::parse(&settings.capture_backend));
     let state = Arc::new(AppState {
         settings: Mutex::new(settings),
         catalog: Mutex::new(None),
@@ -288,6 +291,7 @@ fn get_state(state: tauri::State<'_, Shared>) -> serde_json::Value {
             "status": engine.status,
         },
         "logs": state.data_log.lock().unwrap().clone(),
+        "capture": capture::report_json(),
         "building": *state.data_building.lock().unwrap(),
     })
 }
@@ -319,6 +323,11 @@ fn update_settings(state: tauri::State<'_, Shared>, patch: serde_json::Value) ->
         }
         if let Some(v) = patch.get("lcu_enabled").and_then(|v| v.as_bool()) {
             s.lcu_enabled = v;
+        }
+        if let Some(v) = patch.get("capture_backend").and_then(|v| v.as_str()) {
+            let b = capture::Backend::parse(v);
+            s.capture_backend = b.as_str().to_string();
+            capture::set_backend(b);
         }
         if let Some(v) = patch.get("overlay_offset_y").and_then(|v| v.as_i64()) {
             s.overlay_offset_y = v as i32;

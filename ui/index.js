@@ -270,6 +270,17 @@
     }
     if (state.settings) $('kvCutoff').textContent = String(state.settings.match_cutoff || '—');
     $('kvConfirm').textContent = `${e.confirmed_slots || 0}/3 · ${Math.round((e.payload_conf || 0) * 100)}%`;
+    {
+      const c = state.capture || {};
+      let txt;
+      if (c.mode === 'gdi') txt = 'GDI';
+      else if (c.mode === 'wgc') txt = c.wgc_available ? 'WGC' : 'WGC 不可用';
+      else txt = `自动 · ${c.last || 'GDI'}`;
+      if (c.wgc_ok) txt += ` · WGC ${c.wgc_ok} 帧`;
+      else if (c.gdi_blank && !c.wgc_available) txt += ` · 黑屏 ${c.gdi_blank}`;
+      $('kvCapture').textContent = txt;
+      $('kvCapture').title = c.wgc_error || (c.wgc_available ? '' : '本机不支持 Windows Graphics Capture');
+    }
 
     /* 浮窗图章 */
     const on = !!e.overlay_visible;
@@ -357,6 +368,7 @@
     $('inCutoff').value = s.match_cutoff;
     $('inConfirm').value = Math.round((s.confirm_min_confidence == null ? 0.62 : s.confirm_min_confidence) * 100);
     $('inFrames').value = s.confirm_min_frames == null ? 2 : s.confirm_min_frames;
+    if ($('selCapture')) $('selCapture').value = s.capture_backend || 'auto';
     $('inLcu').checked = !!s.lcu_enabled;
     $('inDetector').checked = s.use_detector !== false;
     $('inOffset').value = s.overlay_offset_y;
@@ -986,6 +998,7 @@
         match_cutoff: Number($('inCutoff').value || 78),
         confirm_min_confidence: Number($('inConfirm').value || 62) / 100,
         confirm_min_frames: Number($('inFrames').value || 2),
+        capture_backend: $('selCapture') ? $('selCapture').value : 'auto',
         lcu_enabled: $('inLcu').checked,
         use_detector: $('inDetector').checked,
         overlay_offset_y: Number($('inOffset').value || 24),
