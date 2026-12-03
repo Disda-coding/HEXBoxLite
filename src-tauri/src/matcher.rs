@@ -29,16 +29,45 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
         }
     }
     let qlen = q.chars().count();
+    // 单字：目录里没有单字符文，只有「唯一前缀」才可信。
+    // 实测 OCR 会把「拯救」这类两字标题只认出头一个字（日志里就是「拯」），
+    // 旧逻辑对单字只认完全一致，于是整张卡直接判 0 分。
+    if qlen == 1 {
+        let mut hit: Option<usize> = None;
+        let mut ambiguous = false;
+        for (i, a) in catalog.augments.iter().enumerate() {
+            if a.norm_name == q {
+                return Some(MatchResult {
+                    augment_index: i,
+                    score: 100.0,
+                    raw_text: raw.to_string(),
+                    ocr_confidence: ocr_conf,
+                });
+            }
+            if a.norm_name.starts_with(q.as_str()) {
+                if hit.is_some() {
+                    ambiguous = true;
+                    break;
+                }
+                hit = Some(i);
+            }
+        }
+        return match (hit, ambiguous) {
+            (Some(i), false) => Some(MatchResult {
+                augment_index: i,
+                score: 88.0,
+                raw_text: raw.to_string(),
+                ocr_confidence: ocr_conf,
+            }),
+            _ => None,
+        };
+    }
     let mut best: Option<(usize, f64)> = None;
     for (i, a) in catalog.augments.iter().enumerate() {
         let mut s = similarity(&q, &a.norm_name);
         if !a.slug.is_empty() {
             let s2 = similarity(&q, &a.norm_slug);
             s = s.max(s2);
-        }
-        // 短文本在目录中容易撞车：1 字只认完全一致；2 字要求接近一致
-        if qlen == 1 {
-            s = if q == a.norm_name { 100.0 } else { 0.0 };
         }
         if s > best.map(|b| b.1).unwrap_or(0.0) {
             best = Some((i, s));
@@ -47,7 +76,6 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
     let (idx, score) = best?;
     // 按查询长度分级阈值：越长越宽容（OCR 漏 1 字对长文本影响小）
     let need = match qlen {
-        1 => 100.0,
         2 => 88.0,
         3 => 80.0,
         _ => cutoff - 4.0,
@@ -62,8 +90,56 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
 }
 
 /// 文本是否"像一个符文名"（过滤明显不是符文的内容）
+///
+/// 允许单字：OCR 偶尔只认出头一个字，交给 match_augment 做「唯一前缀」判定；
+/// 模糊匹配对单字仍然只认完全一致，不会放宽长文本的阈值。
 pub fn plausible_text(raw: &str) -> bool {
     let n = normalize(raw);
     let len = n.chars().count();
-    (2..=16).contains(&len)
+    (1..=16).contains(&len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{Augment, Catalog};
+
+    fn cat_with(names: &[&str]) -> Catalog {
+        let mut c = Catalog::default();
+        for (i, n) in names.iter().enumerate() {
+            c.augments.push(Augment {
+                name: n.to_string(),
+                norm_name: normalize(n),
+                ..Default::default()
+            });
+            c.name_index.insert(normalize(n), i);
+        }
+        c
+    }
+
+    #[test]
+    fn single_char_unique_prefix_matches() {
+        let c = cat_with(&["拯救", "夜狩", "无尽大杀四方"]);
+        let m = match_augment("拯", 0.95, &c, 78.0).expect("「拯」应补全为「拯救」");
+        assert_eq!(c.augments[m.augment_index].name, "拯救");
+    }
+
+    #[test]
+    fn single_char_ambiguous_prefix_is_rejected() {
+        let c = cat_with(&["拯救", "拯救者"]);
+        assert!(match_augment("拯", 0.95, &c, 78.0).is_none());
+    }
+
+    #[test]
+    fn single_char_without_prefix_is_rejected() {
+        let c = cat_with(&["拯救", "夜狩"]);
+        assert!(match_augment("龙", 0.95, &c, 78.0).is_none());
+    }
+
+    #[test]
+    fn exact_two_char_still_matches() {
+        let c = cat_with(&["拯救", "夜狩"]);
+        let m = match_augment("拯救", 0.95, &c, 78.0).expect("完整名字应命中");
+        assert_eq!(c.augments[m.augment_index].name, "拯救");
+    }
 }

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Detector {
     session: Session,
     input: String,
+    /// centre_logits 在输出列表中的下标（box_logits 同尺寸，不能盲取最后一个）
+    centre_idx: usize,
 }
 
 impl Detector {
@@ -28,58 +30,105 @@ impl Detector {
             .commit_from_file(model)
             .with_context(|| format!("加载卡牌检测模型失败: {}", model.display()))?;
         let input = session.inputs[0].name.clone();
-        Ok(Self { session, input })
+        let centre_idx = session.outputs.iter().position(|o| o.name.contains("centre")).unwrap_or(0);
+        Ok(Self { session, input, centre_idx })
     }
 
-    /// 在整屏图像里找卡牌中心，返回按 x 排序的最多 3 个点（图像坐标系）
+    /// 在整屏图像里找卡牌中心，返回按 x 排序的候选点（最多 12 个，已做 NMS）。
+    ///
+    /// 对齐竞品 `own-card-detector.json` 的推理参数：Pillow bilinear letterbox、
+    /// padding 32、confidence 0.35、nmsIoU 0.5。返回多于 3 个候选，让调用方的
+    /// 「等距三连」有机会剔除噪点；只取 top3 时一个噪点就会把真卡挤掉。
     pub fn centers(&mut self, img: &RgbImage) -> Result<Vec<(f32, f32, f32)>> {
-        let side = 512usize;
-        // 最近邻缩放（比 Lanczos 快一个量级，热图定位够用）
-        let mut chw = vec![0f32; 3 * side * side];
-        let inv_x = img.width as f32 / side as f32;
-        let inv_y = img.height as f32 / side as f32;
-        for y in 0..side {
-            let sy = ((y as f32 + 0.5) * inv_y) as usize;
-            let sy = sy.min(img.height as usize - 1);
-            for x in 0..side {
-                let sx = ((x as f32 + 0.5) * inv_x) as usize;
-                let sx = sx.min(img.width as usize - 1);
-                let si = (sy * img.width as usize + sx) * 3;
-                let di = y * side + x;
-                chw[di] = img.data[si] as f32 / 255.0;
-                chw[side * side + di] = img.data[si + 1] as f32 / 255.0;
-                chw[2 * side * side + di] = img.data[si + 2] as f32 / 255.0;
+        const SIDE: usize = 512;
+        const MAX_POINTS: usize = 12;
+        const CONF: f32 = 0.35;
+
+        // 1) bilinear letterbox：保持纵横比，灰底 32/255（竞品 padding=32）
+        let scale = (SIDE as f32 / img.width as f32).min(SIDE as f32 / img.height as f32);
+        let nw = ((img.width as f32 * scale).round() as usize).clamp(1, SIDE);
+        let nh = ((img.height as f32 * scale).round() as usize).clamp(1, SIDE);
+        let pad_x = (SIDE - nw) / 2;
+        let pad_y = (SIDE - nh) / 2;
+        let fill = 32.0 / 255.0;
+        let mut chw = vec![fill; 3 * SIDE * SIDE];
+        let iw = img.width as usize;
+        let ih = img.height as usize;
+        for y in 0..nh {
+            let sy = (y as f32 + 0.5) / scale - 0.5;
+            let y0 = sy.floor().max(0.0) as usize;
+            let y1 = (y0 + 1).min(ih - 1);
+            let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+            for x in 0..nw {
+                let sx = (x as f32 + 0.5) / scale - 0.5;
+                let x0 = sx.floor().max(0.0) as usize;
+                let x1 = (x0 + 1).min(iw - 1);
+                let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+                let di = (y + pad_y) * SIDE + (x + pad_x);
+                for c in 0..3 {
+                    let p00 = img.data[(y0 * iw + x0) * 3 + c] as f32;
+                    let p10 = img.data[(y0 * iw + x1) * 3 + c] as f32;
+                    let p01 = img.data[(y1 * iw + x0) * 3 + c] as f32;
+                    let p11 = img.data[(y1 * iw + x1) * 3 + c] as f32;
+                    let v = p00 * (1.0 - fx) * (1.0 - fy)
+                        + p10 * fx * (1.0 - fy)
+                        + p01 * (1.0 - fx) * fy
+                        + p11 * fx * fy;
+                    chw[c * SIDE * SIDE + di] = v / 255.0;
+                }
             }
         }
-        let tensor = Tensor::from_array((vec![1usize, 3, side, side], chw)).map_err(|e| anyhow!("构造输入失败: {}", e))?;
+
+        let tensor = Tensor::from_array((vec![1usize, 3, SIDE, SIDE], chw)).map_err(|e| anyhow!("构造输入失败: {}", e))?;
         let outs = self.session.run(ort::inputs![self.input.as_str() => tensor]).map_err(|e| anyhow!("检测推理失败: {}", e))?;
-        let (shape, data) = outs[0].try_extract_tensor::<f32>().map_err(|e| anyhow!("提取热图失败: {}", e))?;
-        let (gh, gw) = (shape[2] as usize, shape[3] as usize);
+        // 2) 明确取 centre_logits：box_logits 也是同一尺寸，盲取最后一个输出会读错热图
+        let (shape, data) = outs[self.centre_idx]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| anyhow!("提取热图失败: {}", e))?;
+        let (gh, gw) = match shape.len() {
+            4 => (shape[2] as usize, shape[3] as usize),
+            3 => (shape[1] as usize, shape[2] as usize),
+            _ => return Err(anyhow!("热图维度异常: {:?}", shape)),
+        };
         let plane = &data[data.len() - gh * gw..];
 
-        // 贪心取峰 + 半径 2 格的抑制
+        // logits -> 0~1；若模型已输出概率则直接使用
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for &v in plane {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        let already_prob = lo >= 0.0 && hi <= 1.0;
+        let conf = |v: f32| if already_prob { v } else { 1.0 / (1.0 + (-v).exp()) };
+
+        // 3) 过阈值的峰 + NMS，最多 12 个候选
         let mut order: Vec<usize> = (0..gh * gw).collect();
         order.sort_by(|&a, &b| plane[b].partial_cmp(&plane[a]).unwrap_or(std::cmp::Ordering::Equal));
         let mut picked: Vec<(usize, usize, f32)> = vec![];
         for i in order {
             let (y, x) = (i / gw, i % gw);
-            if picked.iter().any(|&(py, px, _)| (py as i32 - y as i32).abs() <= 6 && (px as i32 - x as i32).abs() <= 3) {
+            let s = conf(plane[i]);
+            if s < CONF {
+                break;
+            }
+            // 同一张卡可能在标题/插画各出一个峰：按格子距离抑制（x 6 格≈半张卡宽）
+            if picked.iter().any(|&(py, px, _)| (py as i32 - y as i32).abs() <= 4 && (px as i32 - x as i32).abs() <= 6) {
                 continue;
             }
-            picked.push((y, x, plane[i]));
-            if picked.len() >= 3 {
+            picked.push((y, x, s));
+            if picked.len() >= MAX_POINTS {
                 break;
             }
         }
-        // 把格子坐标换成原图坐标；经验校正 +8/-11（检测热图中心相对标题框中心略偏左下）
-        let fx = img.width as f32 / gw as f32;
-        let fy = img.height as f32 / gh as f32;
+
+        // 4) 反 letterbox：格子中心 -> 512 画布 -> 原图
+        let cell = SIDE as f32 / gw as f32;
         let mut out: Vec<(f32, f32, f32)> = picked
             .iter()
             .map(|&(y, x, v)| {
-                let cx = (x as f32 + 0.5) * fx + 8.0;
-                let cy = (y as f32 + 0.5) * fy - 11.0;
-                (cx.min(img.width as f32), cy.max(0.0).min(img.height as f32), v)
+                let cx = ((x as f32 + 0.5) * cell - pad_x as f32) / scale;
+                let cy = ((y as f32 + 0.5) * cell - pad_y as f32) / scale;
+                (cx.clamp(0.0, img.width as f32), cy.clamp(0.0, img.height as f32), v)
             })
             .collect();
         out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
