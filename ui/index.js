@@ -337,6 +337,7 @@
     const ver = state.version || 'v0.1.0';
     $('sideMeta').textContent = `${ver} · PATCH ${patch}`;
     $('sbVer').textContent = ver;
+    renderUpdate(state.update);
 
     const lcu = state.settings && state.settings.lcu_enabled;
     const connected = (e.phase || '').toLowerCase().indexOf('lcu') >= 0 || (e.hero_source || '').toLowerCase() === 'lcu';
@@ -369,6 +370,8 @@
     $('inConfirm').value = Math.round((s.confirm_min_confidence == null ? 0.62 : s.confirm_min_confidence) * 100);
     $('inFrames').value = s.confirm_min_frames == null ? 2 : s.confirm_min_frames;
     if ($('selCapture')) $('selCapture').value = s.capture_backend || 'auto';
+    if ($('inUpdUrl')) $('inUpdUrl').value = s.update_url || '';
+    if ($('inUpdAuto')) $('inUpdAuto').checked = s.update_auto_check !== false;
     $('inLcu').checked = !!s.lcu_enabled;
     $('inDetector').checked = s.use_detector !== false;
     $('inOffset').value = s.overlay_offset_y;
@@ -1027,5 +1030,51 @@
   if (T && T.event) T.event.listen('data-progress', refreshState);
   refreshState();
   setInterval(refreshState, 1000);
+
+  /* ---- 选人浮层 ---- */
+  $('btnPicker').onclick = async () => {
+    await T.core.invoke('picker_preview');
+  };
+
+  $('btnAdmin').onclick = async () => {
+    try {
+      await T.core.invoke('relaunch_as_admin');
+    } catch (e) {
+      $('debugOut').textContent = '提权取消或失败：' + e;
+    }
+  };
+
+  const pollPicker = async () => {
+    try {
+      const p = await T.core.invoke('get_picker_state');
+      const lbl = $('pickerLbl');
+      const key = $('pickerKey');
+      if (!p.connected) {
+        lbl.textContent = p.error ? '选人浮层 · 未连客户端' : '选人浮层';
+        key.textContent = p.error && p.admin === false ? '要管理员' : '预览';
+      } else if (p.phase === 'ChampSelect') {
+        const n = p.rows.filter((r) => r.side === 'ally').length;
+        lbl.textContent = `选人浮层 · 已认出 ${n} 人`;
+        key.textContent = '预览';
+      } else {
+        lbl.textContent = '选人浮层 · 待选人';
+        key.textContent = '预览';
+      }
+      if (p.error && p.admin === false) {
+        $('btnAdmin').style.display = '';
+        if (!window.__pkHint) {
+          window.__pkHint = 1;
+          $('debugOut').textContent =
+            `选人浮层连不上客户端：${p.error}\n客户端以管理员运行，HexLite 需要同等权限（点「以管理员重启」）。`;
+        }
+      } else {
+        $('btnAdmin').style.display = 'none';
+      }
+    } catch (e) {
+      /* 命令不存在时忽略 */
+    }
+  };
+  pollPicker();
+  setInterval(pollPicker, 2000);
 })();
 

@@ -119,12 +119,19 @@ fn overlay(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("overlay")
 }
 
+/// 出装窗内容尺寸（CSS px）：左右各 9 内边距 + 5×(40 图标+4 间距) + 3 右边框 ≈ 237。
+/// 窗口按这个尺寸开，不再乘 game_scale —— 以前窗口放大到 300+ 而 CSS 内容不变，
+/// 右侧就空出一大片深色，既浪费又挡视野。
+const GEAR_W_CSS: f64 = 237.0;
+/// 内容实测约 123：上内边距 7 + 标题 27 + 数据行 31 + 图标区 50 + 下内边距 8
+const GEAR_H_CSS: f64 = 128.0;
+
 /// 右上角出装窗：独立小窗，贴游戏客户区右上角，和对齐三卡的叠加层互不影响
 pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     let win = WebviewWindowBuilder::new(app, "gear", WebviewUrl::App("gear.html".into()))
         .title("HexLite Gear")
-        .inner_size(226.0, 95.0)
+        .inner_size(GEAR_W_CSS, GEAR_H_CSS)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -163,8 +170,11 @@ fn hide_gear(app: &tauri::AppHandle) {
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
-    let w = (226.0 * s).round() as u32;
-    let h = (95.0 * s).round() as u32;
+    // 尺寸只跟屏幕 DPI 走，不跟游戏分辨率走：内容是按 CSS px 排的死尺寸，
+    // 窗口再乘 game_scale 只会让右侧多出一条空白。
+    let dpr = win.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
+    let w = (GEAR_W_CSS * dpr).round() as u32;
+    let h = (GEAR_H_CSS * dpr).round() as u32;
     let x = ox + game_w - w as i32 - (6.0 * s).round() as i32;
     // 贴着游戏右上角 FPS / 延迟那一行的下面
     let y = oy + (60.0 * s).round() as i32;

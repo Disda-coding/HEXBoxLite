@@ -1,5 +1,9 @@
 target/
 target-verify/
+target-build/
 dist/
 *.log
 _probe/
+
+# 签名私钥（不提交）
+.keys/

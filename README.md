@@ -79,6 +79,8 @@ hexlite.exe --heroes-image <图>  # 对选人界面截图跑 5 行英雄名识�
 hexlite.exe --aliases         # 检查 HexBox 别名表是否加载，抽查易错译名
 hexlite.exe --lcu             # 读 LCU 当前阶段与选人 session（客户端在运行时才有数据）
 hexlite.exe --items 22        # 某英雄的两平台出装（ResG 直接读目录，Hexdata 按需抓一次）
+hexlite.exe --picker-status   # 选人浮层排障：是否管理员 / LCU 连接来源 / 当前选人会话
+hexlite.exe --picker-preview  # 启动并直接用样例数据亮出选人浮层（12 秒）
 ```
 
 ## 评分公式
@@ -125,6 +127,16 @@ score = clamp(base + adj, 0, 100)
 ## 选人界面英雄胜率
 进入海克斯大乱斗选人界面（三选一还没出现）时，程序会 OCR 左侧 5 行英雄名（1280×720 基准坐标，行距 79，按游戏宽度等比缩放），用英雄目录匹配后，在每行名字右侧贴一条胜率标签：`英雄称号 + 全网胜率 + T 级`，低于 49% 的胜率标红。命中 ≥3 个英雄才认为是选人界面，避免在大厅/结算界面误显示；内容不变不重绘，同样有防闪烁。
 - 名字认不出时可先用 `hexlite.exe --heroes-image <截图>` 单独验证坐标与识别率。
+
+## 选人浮层（Champ Select HUD）
+
+客户端选人阶段，在客户区左侧贴一块深色浮层，列出**我方 5 人 + 替补席 + 对手**每个英雄的全服胜率、T 级和场次，替补席按胜率排序、最高的那条标亮。数据全部来自本地 `catalog.json`（ResG 大乱斗口径），不额外联网。
+
+- **数据来源**：LCU 只读接口 `/lol-champ-select/v1/session`（`myTeam` / `theirTeam` / `benchChampions` / `localPlayerCellId`），700ms 轮询，只在 `phase == ChampSelect` 时显示，出选人就自动收起。
+- **不进选人也能看**：控制台「02 手活 → 选人浮层」点一下即用样例数据亮 12 秒；或 `hexlite.exe --picker-preview` 启动即预览。
+- **权限门槛（重要）**：国服/WeGame 客户端把 `lockfile` 写成 0 字节，且 `LeagueClientUx.exe` 以管理员启动，普通权限读不到它的命令行。程序按 `lockfile → 进程命令行（PEB）→ PowerShell` 三路找连接；都失败时控制台会显示原因，并出现「以管理员重启」按钮。**需要选人浮层时请用管理员身份运行**（右键 exe → 属性 → 兼容性 → 以管理员身份运行此程序，可一劳永逸）。
+- **排障**：`hexlite.exe --picker-status` 打印是否管理员、连接来源、当前阶段与选人会话内容，不启动界面。
+
 
 ## 名册页：每个英雄的双信源胜率
 控制台 03 ROSTER 每一行给三个数：**ResG 全局胜率 / HexBox 胜率 / HexBox 出场率**，外加场次（万为单位）。

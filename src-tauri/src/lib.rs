@@ -12,12 +12,15 @@ pub mod hero_pick;
 pub mod locator;
 pub mod lcu;
 pub mod matcher;
+pub mod minisign;
 pub mod ocr;
+pub mod picker;
 pub mod pipeline;
 pub mod preprocess;
 pub mod recommender;
 pub mod selftest;
 pub mod stability;
+pub mod update;
 pub mod wgc;
 
 use anyhow::Result;
@@ -120,6 +123,38 @@ pub fn run() -> Result<()> {
 
             pipeline::create_overlay(app.handle())?;
             pipeline::create_gear(app.handle())?;
+            picker::create_picker(app.handle())?;
+            // 调试/自测：--picker-preview 启动后直接把浮层亮出来
+            if std::env::args().any(|a| a == "--picker-preview") {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let h2 = h.clone();
+                    let _ = h.run_on_main_thread(move || picker::preview(&h2));
+                });
+            }
+
+            // 自动更新：先把上次装的尾收掉（成功/没生效都记一行），再按设置悄悄查一次
+            {
+                let shared = app.state::<Shared>().inner().clone();
+                if let Some(msg) = update::after_start() {
+                    shared.log(msg);
+                }
+                let (auto, url) = {
+                    let s = shared.settings.lock().unwrap();
+                    (s.update_auto_check, s.update_url.clone())
+                };
+                if auto {
+                    tauri::async_runtime::spawn(async move {
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(e) = update::auto_check(&url) {
+                                log::info!("自动更新检查没成功：{:#}", e);
+                            }
+                        })
+                        .await;
+                    });
+                }
+            }
 
             // 启动后静默检查 HexBox 公开数据：缓存 24h 内不重复拉取，
             // 请求失败只记日志并继续用缓存/内置快照，不阻塞界面。
@@ -153,6 +188,16 @@ pub fn run() -> Result<()> {
                     let _ = tauri::async_runtime::spawn_blocking(move || pipeline::refresh_hero(&app)).await;
                 }
             });
+            // 选人助手：只在 ChampSelect 阶段显示，平时隐藏，代价是一次本地 HTTP
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_millis(700));
+                loop {
+                    ticker.tick().await;
+                    let app = handle.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || picker::tick(&app)).await;
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -161,7 +206,7 @@ pub fn run() -> Result<()> {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 if window.label() == "main" {
                     let app = window.app_handle();
-                    for label in ["overlay", "gear"] {
+                    for label in ["overlay", "gear", "picker"] {
                         if let Some(w) = app.get_webview_window(label) {
                             let _ = w.hide();
                         }
@@ -190,6 +235,8 @@ pub fn run() -> Result<()> {
             hexbox_status,
             hexbox_hero,
             hexbox_refresh,
+            update_check,
+            update_install,
             toggle_overlay,
             debug_capture,
             show_overlay_window,
@@ -199,6 +246,9 @@ pub fn run() -> Result<()> {
             apply_rect_offset,
             reset_rects,
             ui_debug,
+            get_picker_state,
+            picker_preview,
+            relaunch_as_admin,
         ])
         .run(tauri::generate_context!())?;
     Ok(())
@@ -292,6 +342,7 @@ fn get_state(state: tauri::State<'_, Shared>) -> serde_json::Value {
         },
         "logs": state.data_log.lock().unwrap().clone(),
         "capture": capture::report_json(),
+        "update": update::snapshot(),
         "building": *state.data_building.lock().unwrap(),
     })
 }
@@ -328,6 +379,13 @@ fn update_settings(state: tauri::State<'_, Shared>, patch: serde_json::Value) ->
             let b = capture::Backend::parse(v);
             s.capture_backend = b.as_str().to_string();
             capture::set_backend(b);
+        }
+        if let Some(v) = patch.get("update_url").and_then(|v| v.as_str()) {
+            let v = v.trim();
+            s.update_url = if v.is_empty() { update::MANIFEST_URL_DEFAULT.to_string() } else { v.to_string() };
+        }
+        if let Some(v) = patch.get("update_auto_check").and_then(|v| v.as_bool()) {
+            s.update_auto_check = v;
         }
         if let Some(v) = patch.get("overlay_offset_y").and_then(|v| v.as_i64()) {
             s.overlay_offset_y = v as i32;
@@ -582,6 +640,79 @@ fn manual_ocr(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 #[tauri::command]
 fn toggle_overlay(app: tauri::AppHandle) -> bool {
     pipeline::toggle_visible(&app)
+}
+
+// ---- 选人助手（ChampSelect 浮层） ----
+
+#[tauri::command]
+fn get_picker_state() -> picker::PickerState {
+    picker::snapshot()
+}
+
+/// 不进选人也能看浮层效果（塞样例数据 6 秒）
+#[tauri::command]
+fn picker_preview(app: tauri::AppHandle) {
+    picker::preview(&app);
+}
+
+/// 以管理员重启（读客户端进程命令行需要同等权限）
+#[tauri::command]
+fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+    picker::relaunch_as_admin()?;
+    app.exit(0);
+    Ok(())
+}
+
+// ---- 自动更新 ----
+
+/// 查有没有新版。网络在阻塞线程里跑，返回最新的状态快照。
+#[tauri::command]
+async fn update_check(state: tauri::State<'_, Shared>) -> Result<serde_json::Value, String> {
+    let url = {
+        let s = state.settings.lock().unwrap();
+        if s.update_url.trim().is_empty() {
+            update::MANIFEST_URL_DEFAULT.to_string()
+        } else {
+            s.update_url.clone()
+        }
+    };
+    let out = tauri::async_runtime::spawn_blocking(move || update::check(&url, update::EMBEDDED_PUBKEY, false))
+        .await
+        .map_err(|e| e.to_string())?;
+    let snap = serde_json::to_value(update::snapshot()).unwrap_or(serde_json::Value::Null);
+    match out {
+        Ok(_) => Ok(snap),
+        Err(e) => Err(format!("{:#}", e)),
+    }
+}
+
+/// 下载 → 验签 → 解包 → 换文件重启。返回值只是给界面一句提示，进程随后就退出了。
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<String, String> {
+    let manifest = update::pending_manifest().ok_or_else(|| "还没有待安装的新版本，先点「查一下」".to_string())?;
+    let version = manifest.version.trim().to_string();
+
+    let app2 = app.clone();
+    let staged = tauri::async_runtime::spawn_blocking(move || {
+        let mut last = std::time::Instant::now();
+        update::stage(&manifest, update::EMBEDDED_PUBKEY, |got, total| {
+            update::set_progress(got, total);
+            // 界面每秒轮询一次，事件只在跨过阈值时发，免得刷爆 IPC
+            if last.elapsed().as_millis() >= 150 || (total > 0 && got >= total) {
+                last = std::time::Instant::now();
+                let _ = app2.emit("update-progress", serde_json::json!({"got": got, "total": total}));
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{:#}", e))?;
+
+    update::launch_apply(&staged.dir, &version).map_err(|e| format!("{:#}", e))?;
+    // 脚本在等这个进程退出，给界面 400ms 把「正在重启」画出来
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    app.exit(0);
+    Ok(format!("正在安装 v{}，装完会自己重启", version))
 }
 
 #[tauri::command]

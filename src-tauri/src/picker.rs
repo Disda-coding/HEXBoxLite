@@ -1,0 +1,372 @@
+//! 选人助手：把 LCU 的选人会话翻译成「带胜率的英雄列表」，贴在客户端旁边。
+//!
+//! 设计取舍：
+//! - 只做只读展示，不替用户点选、不注入客户端 UI（政策安全）。
+//! - 数据全部来自本地 `catalog.json`（ResG 大乱斗梯度榜口径），不额外联网。
+//! - 拿不到 LCU 时不是"静默失败"：把原因（多为需要管理员权限）原样告诉前端。
+
+use crate::catalog::Catalog;
+use crate::lcu::{self, Lcu};
+use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Manager;
+
+/// 预览期间暂停自动轮询，否则「不在选人阶段」会立刻把窗口藏起来
+static PREVIEW_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// 一行展示数据（我方 / 敌方 / 替补席共用）
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Row {
+    pub champion_id: u64,
+    pub name: String,
+    pub title: String,
+    pub alias: String,
+    /// 全服胜率（0~1）
+    pub wr: f64,
+    pub tier: String,
+    pub games: u64,
+    /// ally / enemy / bench
+    pub side: String,
+    /// 队内序号（1~5）
+    pub slot: i32,
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct PickerState {
+    pub connected: bool,
+    pub phase: String,
+    pub mode: String,
+    pub error: Option<String>,
+    pub admin: bool,
+    pub source: String,
+    pub rows: Vec<Row>,
+    pub updated_at: u64,
+    /// 本英雄在替补席里是否还有更高胜率可换
+    pub bench_best: Option<u64>,
+}
+
+fn state() -> &'static Mutex<PickerState> {
+    static S: OnceLock<Mutex<PickerState>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(PickerState::default()))
+}
+
+fn conn() -> &'static Mutex<Option<Lcu>> {
+    static C: OnceLock<Mutex<Option<Lcu>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+
+pub fn snapshot() -> PickerState {
+    state().lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// 模式中文名（只覆盖大乱斗相关，其余原样）
+fn mode_label(mode: &str) -> String {
+    match mode {
+        "KIWI" => "大乱斗".into(),
+        "ARAM" => "极地大乱斗".into(),
+        "CHERRY" => "斗魂竞技场".into(),
+        "CLASSIC" => "召唤师峡谷".into(),
+        other => other.to_string(),
+    }
+}
+
+/// 构建一行；目录里查不到就不显示（避免出现空壳行）
+fn row_for(cat: &Catalog, id: u64, side: &str, slot: i32, is_local: bool) -> Option<Row> {
+    let idx = *cat.champ_by_id.get(&id)?;
+    let c = &cat.champions[idx];
+    // 场次取竞品名册口径（ResG 目录里没有总场次），拿不到就 0
+    let games = crate::hexbox::roster_for(&c.name).map(|r| r.games).unwrap_or(0);
+    Some(Row {
+        champion_id: id,
+        name: c.name.clone(),
+        title: c.title.clone(),
+        alias: c.alias.clone(),
+        wr: c.wr,
+        tier: c.tier.clone().unwrap_or_default(),
+        games,
+        side: side.to_string(),
+        slot,
+        is_local,
+    })
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// 尝试获取连接；失败时把原因留在 state.error，不再反复重试风暴
+fn ensure_conn() -> Result<Lcu, String> {
+    let mut guard = conn().lock().unwrap();
+    if let Some(l) = guard.as_ref() {
+        return Ok(l.clone());
+    }
+    match lcu::discover() {
+        Ok((l, src)) => {
+            let out = l.clone();
+            if let Ok(mut s) = state().lock() {
+                s.source = src;
+            }
+            *guard = Some(l);
+            Ok(out)
+        }
+        Err(e) => Err(format!("{e}")),
+    }
+}
+
+fn drop_conn() {
+    if let Ok(mut g) = conn().lock() {
+        *g = None;
+    }
+}
+
+/// 一轮轮询：只在选人阶段显示浮层
+pub fn tick(app: &tauri::AppHandle) {
+    if now_secs() < PREVIEW_UNTIL.load(Ordering::Relaxed) {
+        return;
+    }
+    let cat = {
+        let state = app.state::<crate::Shared>();
+        let g = state.catalog.lock().unwrap();
+        g.clone()
+    };
+    let Some(cat) = cat else {
+        set_error(app, "尚无英雄数据，请先在控制台点「更新数据」");
+        return;
+    };
+
+    let lcu = match ensure_conn() {
+        Ok(l) => l,
+        Err(e) => {
+            set_error(app, &e);
+            return;
+        }
+    };
+
+    let (phase, mode) = match lcu.gameflow() {
+        Ok(v) => v,
+        Err(e) => {
+            // 客户端关了/端口换了：断开，下一轮重新发现
+            drop_conn();
+            set_error(app, &format!("读取大厅状态失败：{e}"));
+            return;
+        }
+    };
+
+    if phase != "ChampSelect" {
+        hide(app);
+        if let Ok(mut s) = state().lock() {
+            s.connected = true;
+            s.phase = phase;
+            s.mode = mode_label(&mode);
+            s.error = None;
+            s.rows.clear();
+            s.updated_at = now_secs();
+        }
+        return;
+    }
+
+    let cs = match lcu.champ_select() {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            hide(app);
+            return;
+        }
+        Err(e) => {
+            set_error(app, &format!("读取选人会话失败：{e}"));
+            return;
+        }
+    };
+
+    let mut rows: Vec<Row> = Vec::new();
+    for (i, p) in cs.my_team.iter().enumerate() {
+        let id = if p.champion_id > 0 { p.champion_id } else { p.intent_id };
+        if let Some(r) = row_for(&cat, id, "ally", (i + 1) as i32, p.cell == cs.local_cell) {
+            rows.push(r);
+        }
+    }
+    for (i, p) in cs.their_team.iter().enumerate() {
+        let id = if p.champion_id > 0 { p.champion_id } else { p.intent_id };
+        if let Some(r) = row_for(&cat, id, "enemy", (i + 1) as i32, false) {
+            rows.push(r);
+        }
+    }
+    let own: Vec<u64> = rows.iter().filter(|r| r.side == "ally").map(|r| r.champion_id).collect();
+    let mut bench_rows: Vec<Row> = cs
+        .bench
+        .iter()
+        .filter(|id| !own.contains(id))
+        .filter_map(|id| row_for(&cat, *id, "bench", 0, false))
+        .collect();
+    bench_rows.sort_by(|a, b| b.wr.partial_cmp(&a.wr).unwrap_or(std::cmp::Ordering::Equal));
+    let bench_best = bench_rows.first().map(|r| r.champion_id);
+    rows.extend(bench_rows);
+
+    if let Ok(mut s) = state().lock() {
+        s.connected = true;
+        s.phase = phase;
+        s.mode = mode_label(&mode);
+        s.error = None;
+        s.rows = rows;
+        s.bench_best = bench_best;
+        s.updated_at = now_secs();
+    }
+    show_and_place(app);
+}
+
+fn set_error(app: &tauri::AppHandle, msg: &str) {
+    let admin = lcu::is_admin();
+    if let Ok(mut s) = state().lock() {
+        s.connected = false;
+        s.error = Some(msg.to_string());
+        s.admin = admin;
+        s.updated_at = now_secs();
+    }
+    hide(app);
+}
+
+fn hide(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("picker") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+        }
+    }
+}
+
+/// 贴客户端窗口左侧（左边没地方就贴右侧），竖直居上
+fn show_and_place(app: &tauri::AppHandle) {
+    let Some(w) = app.get_webview_window("picker") else {
+        return;
+    };
+    let (mut x, mut y) = (40, 120);
+    if let Some((cx, cy, cw, _ch)) = crate::capture::client_rect() {
+        let ww = 320;
+        x = if cx >= ww + 16 { cx - ww - 8 } else { cx + cw + 8 };
+        y = cy + 64;
+    }
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    if !w.is_visible().unwrap_or(false) {
+        let _ = w.show();
+    }
+}
+
+/// 浮层窗口：透明、置顶、不拦鼠标（只用来"看"，不影响点选）
+pub fn create_picker(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    let win = WebviewWindowBuilder::new(app, "picker", WebviewUrl::App("picker.html".into()))
+        .title("HexLite Picker")
+        .inner_size(320.0, 470.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .shadow(false)
+        .build()?;
+    win.set_ignore_cursor_events(true)?;
+    Ok(())
+}
+
+/// 不用进选人也能看效果：塞一组样例数据并显示 6 秒
+pub fn preview(app: &tauri::AppHandle) {
+    let cat = {
+        let st = app.state::<crate::Shared>();
+        let g = st.catalog.lock().unwrap();
+        g.clone()
+    };
+    let Some(cat) = cat else {
+        return;
+    };
+    let mock_ally = [103u64, 81, 157, 35, 161];
+    let mock_bench = [222u64, 29, 64];
+    let mock_enemy = [22u64, 99, 17, 145, 202];
+    let mut rows = Vec::new();
+    for (i, id) in mock_ally.iter().enumerate() {
+        if let Some(r) = row_for(&cat, *id, "ally", (i + 1) as i32, i == 0) {
+            rows.push(r);
+        }
+    }
+    for id in mock_enemy {
+        if let Some(r) = row_for(&cat, id, "enemy", 0, false) {
+            rows.push(r);
+        }
+    }
+    let mut bench: Vec<Row> = mock_bench
+        .iter()
+        .filter_map(|id| row_for(&cat, *id, "bench", 0, false))
+        .collect();
+    bench.sort_by(|a, b| b.wr.partial_cmp(&a.wr).unwrap_or(std::cmp::Ordering::Equal));
+    let best = bench.first().map(|r| r.champion_id);
+    rows.extend(bench);
+
+    if let Ok(mut s) = state().lock() {
+        s.connected = true;
+        s.phase = "ChampSelect".into();
+        s.mode = "海克斯大乱斗（预览）".into();
+        s.error = None;
+        s.rows = rows;
+        s.bench_best = best;
+        s.updated_at = now_secs();
+    }
+    show_and_place(app);
+    // 给用户 12 秒看效果，这期间不让自动轮询把窗口收掉
+    PREVIEW_UNTIL.store(now_secs() + 12, Ordering::Relaxed);
+
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(12));
+        let app3 = app2.clone();
+        let _ = app2.run_on_main_thread(move || {
+            if let Ok(mut s) = state().lock() {
+                s.phase = String::new();
+                s.mode = String::new();
+                s.rows.clear();
+            }
+            hide(&app3);
+        });
+    });
+}
+
+/// 以管理员身份重启自己（读客户端进程命令行需要同等权限）
+pub fn relaunch_as_admin() -> Result<(), String> {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                op: *const u16,
+                file: *const u16,
+                params: *const u16,
+                dir: *const u16,
+                show: i32,
+            ) -> isize;
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let op = wide("runas");
+        let file = wide(&exe.to_string_lossy());
+        let ret = ShellExecuteW(
+            0,
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        );
+        // ShellExecuteW 返回值 >32 视为成功
+        if ret as isize > 32 {
+            Ok(())
+        } else {
+            Err("提权被取消或失败".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("仅支持 Windows".into())
+    }
+}

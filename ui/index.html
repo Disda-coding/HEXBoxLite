@@ -599,6 +599,8 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
 .inl .inp{width:72px;}
 /* 下拉框不跟数字输入一样定死 72px，整行时要能撑开 */
 .inl select.inp{width:auto;flex:1 1 auto;min-width:0;}
+/* 网址这类长文本也不该被 72px 挤死 */
+.inl input.inp[type=text]{width:auto;flex:1 1 auto;min-width:0;}
 
 .switch{display:inline-flex;align-items:center;gap:9px;cursor:pointer;}
 .switch input{position:absolute;opacity:0;width:0;height:0;}
@@ -629,6 +631,26 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
     rgba(255,255,255,.2);
   border-left:2.5px solid var(--rust);
 }
+
+/* ---- 更新 ---- */
+.upd{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:26px;margin-top:14px;}
+.upd-ver{display:flex;align-items:baseline;gap:10px;padding-bottom:6px;}
+.upd-ver b{font-family:"Bahnschrift","Cascadia Mono",monospace;font-size:30px;line-height:1;letter-spacing:.02em;}
+.upd-ver span{font-size:10.5px;color:var(--ink-3);letter-spacing:.14em;}
+.upd-word{font-size:18px;font-weight:800;letter-spacing:.04em;}
+.upd-word.hot{color:var(--rust);}
+.upd-word.ok{color:var(--pine);}
+.upd-sub{margin:6px 0 0;font-size:12px;line-height:1.65;color:var(--ink-2);min-height:2.6em;}
+.upd-bar{margin-top:12px;height:10px;border:1.5px solid var(--ink);background:rgba(255,255,255,.32);position:relative;overflow:hidden;}
+.upd-bar i{position:absolute;top:0;bottom:0;left:0;width:0;
+  background:repeating-linear-gradient(135deg,var(--pine) 0 6px,rgba(59,90,56,.62) 6px 12px);
+  transition:width .3s var(--ease);}
+.upd-bar.doing{border-color:var(--rust);}
+.upd-notes{margin:12px 0 0;padding:9px 11px;max-height:96px;overflow:auto;white-space:pre-wrap;
+  font-family:"Cascadia Mono",Consolas,monospace;font-size:10.5px;line-height:1.7;color:var(--ink-2);
+  background:rgba(255,255,255,.26);border:1px dashed rgba(23,19,14,.42);}
+.upd-notes:empty{display:none;}
+@media (max-width:1180px){.upd{grid-template-columns:1fr;}}
 
 /* ---- 底条 ---- */
 .statusbar{
@@ -688,6 +710,7 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
       <a data-go="sec-knobs"><i>07</i>旋钮</a>
       <a data-go="sec-frame"><i>08</i>框位</a>
       <a data-go="sec-log"><i>09</i>本子</a>
+      <a data-go="sec-update"><i>10</i>更新</a>
     </nav>
 
     <div class="side-card" id="sideCard">
@@ -814,6 +837,18 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
         <button class="btn ghost" id="btnDebug">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="6" width="8" height="12" rx="4"/><path d="M8 10H4M8 14H4M16 10h4M16 14h4M12 6V3M9 20l-1 2M15 20l1 2"/></svg></span>
           <span class="lbl">存张裁剪图</span>
+        </button>
+
+        <button class="btn" id="btnPicker">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v10l-7 4-7-4V7z"/><path d="M12 8v8M8.5 10l7 4M15.5 10l-7 4"/></svg></span>
+          <span class="lbl" id="pickerLbl">选人浮层</span>
+          <span class="key" id="pickerKey">预览</span>
+        </button>
+
+        <button class="btn ghost" id="btnAdmin" style="display:none">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.2-3.2 7.9-8 9-4.8-1.1-8-4.8-8-9V6z"/><path d="M9.5 12.2l1.9 1.9 3.6-3.8"/></svg></span>
+          <span class="lbl">以管理员重启</span>
+          <span class="key">读客户端</span>
         </button>
 
         <div class="out" id="debugOut"></div>
@@ -1072,6 +1107,18 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
               <option value="wgc">只用 WGC（独占全屏 / GDI 黑屏时更稳）</option>
             </select></div>
           </div>
+          <div class="field wide">
+            <label>更新源</label>
+            <div class="inl"><input class="inp" id="inUpdUrl" type="text" spellcheck="false" placeholder="https://…/latest.json" /></div>
+          </div>
+          <div class="field">
+            <label>自动查更新</label>
+            <label class="switch">
+              <input type="checkbox" id="inUpdAuto" />
+              <span class="track"><span class="knob"></span></span>
+              <span class="txt">启动时悄悄查一次</span>
+            </label>
+          </div>
           <div class="field" style="border:0">
             <label></label>
             <button class="btn" id="btnSave" style="margin:0">
@@ -1111,6 +1158,43 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
         </div>
 
         <p class="note">先<b>存张裁剪图</b>看看框住没。<br>偏了填个数，点「挪过去」。</p>
+      </section>
+
+      <section class="card s12 tilt-a" id="sec-update">
+        <div class="tab"><i>09</i>UPDATE</div>
+        <h2>更新 <u>UPDATE</u></h2>
+
+        <div class="upd">
+          <div>
+            <div class="upd-ver">
+              <b id="updCur">v0.1.0</b>
+              <span>现在跑的</span>
+            </div>
+            <dl class="kv">
+              <div><dt>待装的包</dt><dd id="updPkg">—</dd></div>
+              <div><dt>验签公钥</dt><dd id="updKey">—</dd></div>
+              <div><dt>上次检查</dt><dd id="updChecked">—</dd></div>
+              <div><dt>装在哪</dt><dd id="updDir">—</dd></div>
+            </dl>
+          </div>
+
+          <div>
+            <div class="upd-word" id="updWord">还没查过</div>
+            <p class="upd-sub" id="updSub">包先下到本地、验完 minisign 签名才解压，验不过一个文件都不会落地。</p>
+            <div class="upd-bar" id="updBarWrap"><i id="updFill"></i></div>
+            <div class="btn-row">
+              <button class="btn" id="btnUpdCheck">
+                <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 1-2.3-5.6"/><path d="M20 4v7h-7"/></svg></span>
+                <span class="lbl">查一下</span>
+              </button>
+              <button class="btn ghost" id="btnUpdInstall" disabled>
+                <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg></span>
+                <span class="lbl" id="updInstallLbl">下载并安装</span>
+              </button>
+            </div>
+            <pre class="upd-notes" id="updNotes"></pre>
+          </div>
+        </div>
       </section>
 
       <section class="card s12" id="sec-log">

@@ -66,6 +66,19 @@
     itsEl.innerHTML = '';
   }
 
+  // 一次性把真实排版尺寸写进日志：窗口尺寸要按内容定，避免右侧留空白
+  function logGeom(tag) {
+    if (!T || !T.core || !T.core.invoke) return;
+    const box = document.getElementById('box');
+    const its = document.getElementById('its');
+    const msg = `gear-geom[${tag}] inner=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`
+      + ` box=${box.offsetWidth}x${box.offsetHeight} scrollH=${box.scrollHeight}`
+      + ` its=${its.offsetWidth}x${its.offsetHeight} line=${its.scrollWidth}`;
+    try { T.core.invoke('ui_debug', { msg }); } catch (e) {}
+  }
+  logGeom('load');
+  window.addEventListener('resize', () => logGeom('resize'));
+
   if (T && T.event && T.event.listen) {
     T.event.listen('gear-update', (ev) => {
       const p = typeof ev.payload === 'string' ? JSON.parse(ev.payload) : ev.payload;
