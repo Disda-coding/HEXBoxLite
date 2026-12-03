@@ -94,6 +94,64 @@ pub struct HeroAugmentStat {
     pub label: Option<String>,
 }
 
+/// 符文在两个伤害类型上的证据：[收缩后的 delta, 样本量]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MatchupSplit {
+    #[serde(default)]
+    pub physical: Option<[f64; 2]>,
+    #[serde(default)]
+    pub magic: Option<[f64; 2]>,
+}
+
+/// 英雄的伤害构成与符文证据
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MatchupHero {
+    #[serde(default)]
+    pub physical: f64,
+    #[serde(default)]
+    pub magic: f64,
+    #[serde(default)]
+    pub augments: HashMap<u64, MatchupSplit>,
+}
+
+/// 某符文在某阶段的胜率偏移及其方差
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StageShift {
+    pub shift: f64,
+    #[serde(default)]
+    pub variance: f64,
+}
+
+/// 双重差分收缩模型（baseline 内嵌进二进制，运行时可被 data 目录下的同名文件覆盖）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MatchupModel {
+    #[serde(default, rename = "schemaVersion")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub patch: String,
+    #[serde(default, rename = "shrinkGames")]
+    pub shrink_games: f64,
+    #[serde(default)]
+    pub heroes: HashMap<u64, MatchupHero>,
+    #[serde(default)]
+    pub stages: HashMap<String, StageShift>,
+}
+
+/// 一次英雄×符文查询的证据，供打分与低置信度标注使用
+#[derive(Debug, Clone, Copy)]
+pub struct MatchupEvidence {
+    /// 按英雄伤害构成加权后的收缩 delta（已是 [p_c(H,A)-p(H,A)]-[p_c(H)-p(H)] 口径）
+    pub delta: f64,
+    /// 两个伤害类型的样本量之和
+    pub games: u64,
+    /// n / (n + K)，样本越厚越接近 1
+    pub confidence: f64,
+    pub stage_shift: Option<f64>,
+    pub stage_sigma: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Catalog {
     pub meta: CatalogMeta,
@@ -117,6 +175,9 @@ pub struct Catalog {
     /// 归一化符文名 → augments 下标（别名表命中后回查用）
     #[serde(skip)]
     pub name_index: HashMap<String, usize>,
+    /// 双重差分 + K 收缩 + 伤害类型拆分的精修模型（可选）
+    #[serde(skip)]
+    pub matchup: Option<MatchupModel>,
 }
 
 /// 文本归一化：小写、去空白与标点、常见 OCR 混淆字符归并
@@ -149,6 +210,21 @@ impl Catalog {
         let txt = std::fs::read_to_string(&p)?;
         let mut c: Catalog = serde_json::from_str(&txt)?;
         c.finalize();
+        // 基线模型编译期内嵌，无需安装 HexBox；data 目录下的同名文件可覆盖（便于后续换数据源）。
+        c.matchup = serde_json::from_str(include_str!("../data/matchup_model.json")).ok();
+        let override_path = dir.join("matchup_model.json");
+        if override_path.is_file() {
+            match std::fs::read_to_string(&override_path)
+                .map_err(anyhow::Error::from)
+                .and_then(|t| serde_json::from_str::<MatchupModel>(&t).map_err(anyhow::Error::from))
+            {
+                Ok(m) => {
+                    log::info!("matchup 模型已从 {} 覆盖加载", override_path.display());
+                    c.matchup = Some(m);
+                }
+                Err(e) => log::warn!("matchup_model.json 解析失败，使用内嵌基线: {}", e),
+            }
+        }
         Ok(c)
     }
 
@@ -184,6 +260,42 @@ impl Catalog {
 
     pub fn hero_stats(&self, hero: u64, augment: u64) -> Option<&HeroAugmentStat> {
         self.hero_augments.get(&hero)?.iter().find(|s| s.augment_id == augment)
+    }
+
+    /// 查询精修模型：按英雄的物理/魔法伤害构成对两侧 delta 加权。
+    /// 只有一个伤害类型有数据时直接用该侧；两侧都缺则视作无证据。
+    pub fn matchup_evidence(&self, hero: u64, augment: u64, stage: u32) -> Option<MatchupEvidence> {
+        let model = self.matchup.as_ref()?;
+        let mh = model.heroes.get(&hero)?;
+        let split = mh.augments.get(&augment)?;
+
+        let (delta, games) = match (split.physical, split.magic) {
+            (Some([pd, pn]), Some([md, mn])) => {
+                let total = mh.physical + mh.magic;
+                if total > 0.0 {
+                    ((pd * mh.physical + md * mh.magic) / total, pn + mn)
+                } else if pn >= mn {
+                    (pd, pn)
+                } else {
+                    (md, mn)
+                }
+            }
+            (Some([d, n]), None) => (d, n),
+            (None, Some([d, n])) => (d, n),
+            (None, None) => return None,
+        };
+
+        let k = if model.shrink_games > 0.0 { model.shrink_games } else { 16000.0 };
+        let g = games as f64;
+        let key = format!("{}:{}", augment, stage.min(4));
+        let ss = model.stages.get(&key);
+        Some(MatchupEvidence {
+            delta,
+            games: games as u64,
+            confidence: g / (g + k),
+            stage_shift: ss.map(|s| s.shift),
+            stage_sigma: ss.map(|s| s.variance.sqrt()),
+        })
     }
 
     pub fn item_name(&self, id: u32) -> String {
@@ -278,6 +390,12 @@ impl Catalog {
             .or_else(|| {
                 let n = normalize(want);
                 self.champions.iter().find(|c| normalize(&c.alias) == n).map(|c| c.id)
+            })
+            // 国服 Live Client Data 给的是本地化中文名（例如「英勇投弹手」），按中文名再匹配一次
+            .or_else(|| self.champions.iter().find(|c| c.name.trim() == want).map(|c| c.id))
+            .or_else(|| {
+                let n = normalize(want);
+                self.champions.iter().find(|c| normalize(&c.name) == n).map(|c| c.id)
             })
     }
 

@@ -74,7 +74,7 @@
       return `<article class="tk unk">
         <div class="rk">?</div>
         <div class="hd"><span class="nm">没认出来</span></div>
-        <div class="mt" style="margin-left:34px">原文「${esc(c.raw_text || '空')}」 · 再截一张</div>
+        <div class="mt" style="margin-left:39px">原文「${esc(c.raw_text || '空')}」 · 再截一张</div>
       </article>`;
     }
 
@@ -82,13 +82,19 @@
     const rankTxt = c.rank === 1 ? '①' : c.rank === 2 ? '②' : '③';
     const num = c.score.toFixed(1);
     const [whole, frac] = num.split('.');
-    // 海克斯联动：本英雄带该符文的绝对胜率 + 相对英雄基础胜率的增量
+    // ResG 全网胜率 + 相对本英雄的增量（正红负绿，和 ResG 站一致）
+    const d = c.hero_delta;
+    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}">${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(1)}</i>`;
+    // 算法证据标注：精修模型（双重差分）与 ResG 收缩路径分开显示
+    const evTag = c.delta_source === 'hexbox-matchup'
+      ? `<span class="ev">双重差分${c.confidence != null ? ' ' + Math.round(c.confidence * 100) + '%' : ''}</span>`
+      : c.delta_source === 'resg-shrunk' && c.confidence != null
+        ? `<span class="ev">收缩 ${Math.round(c.confidence * 100)}%</span>`
+        : '';
+    const noteTag = c.delta_note ? `<span class="ev note">${esc(c.delta_note)}</span>` : '';
     const heroLine = c.hero_wr != null
-      ? `${esc(heroName || '本英雄')} <em>${pct(c.hero_wr)}</em> · 联动 ${sgn(c.hero_delta || 0)}pt · ${games(c.hero_games || 0)}`
-      : '本英雄样本缺';
-    const misread = c.raw_text && c.raw_text.replace(/\s/g, '') !== c.name.replace(/\s/g, '')
-      ? ` · 识「${esc(c.raw_text)}」`
-      : '';
+      ? `<div class="mt">${esc(heroName || '本英雄')} 里 <b>${pct(c.hero_wr)}</b> · ${games(c.hero_games || 0)}${evTag}${noteTag}</div>`
+      : `${evTag}${noteTag}`;
 
     return `<article class="tk ${rankCls}">
       <div class="rk">${rankTxt}</div>
@@ -100,8 +106,8 @@
         <span class="num">${whole}<small>.${frac}</small></span>
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
-      <div class="mt">全局 <b>${pct(c.wr)}</b> · ${games(c.games)}${c.hex_score != null ? ` · Hex <b>${c.hex_score.toFixed(0)}</b>` : ''}</div>
-      <div class="mt">${heroLine}${misread}</div>
+      <div class="rw">ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${games(c.games)}</span></div>
+      ${heroLine}
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }

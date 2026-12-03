@@ -2,6 +2,8 @@
 
 屏幕识别（OCR）三选一符文界面 → 结合 ResG / Hexdata 大数据打分 → 以透明置顶叠加层显示推荐排序。
 
+> 架构、算法、踩坑、TODO 与已知不足见 [`docs/DESIGN.md`](docs/DESIGN.md)。
+
 本项目是参考 HexBox（Tauri + Nuitka 打包的 Python OCR 边车）思路的重写实现：**纯 Rust 单进程**，不依赖 Python 运行时，体积约 50 MB。
 
 ## 技术栈
@@ -80,11 +82,24 @@ hexlite.exe --items 22        # 某英雄的两平台出装（ResG 直接读目�
 ## 评分公式
 ```
 base = Hexdata 综合评分（无则 50 + (全局胜率 - 0.5) × 400）
-adj  = clamp(本英雄增量胜率 × 500, -15, +15)   （本英雄该符文样本 ≥ 300 局才生效）
+
+精修模型优先（src-tauri/data/matchup_model.json，575 条英雄×符文）：
+  delta = 按英雄物理/魔法伤害构成加权后的双重差分
+          [p_c(H,A)-p(H,A)] - [p_c(H)-p(H)]，已按 n/(n+16000) 收缩
+  adj   = clamp(delta × 500, -15, +15)
+  标注  = 置信度 <50% 或 |阶段 shift| > 2σ 时显示
+
+降级到 ResG 全量数据（约 2.4 万条）：
+  delta = 本英雄增量 × n/(n+16000)          ← K 收缩，抑制小样本虚高
+  adj   = clamp(delta × 500, -15, +15)      （样本 < 300 只展示不打分）
+
 score = clamp(base + adj, 0, 100)
 ```
 标签：≥70 推荐 / 55~70 可用 / <55 别选；全局样本 < 819 局额外标「低样本」。
-排序按 score 降序给出 `#1/#2/#3`，叠加层颜色同步。
+排序按 score 降序给出 `#1/#2/#3`，叠加层颜色同步。前端会标注「双重差分 / 收缩」和置信度，方便区分口径。
+
+精修模型来自对 HexBox 1.1.4  shipping artifact 的静态研究（见 `竞品逆向研究报告-HexBox.md`），
+`tools/convert_matchup.py` 可复现转换；运行时可用 `data/matchup_model.json` 覆盖内嵌基线。
 
 ## 分辨率为基准的坐标换算
 `data/augment_presets.json` 的 1080p 基准被内联进 `config.rs`：基准原点 {720,412,480,90}，三个文本框 {462,433,260,47} / {830,433,…} / {1199,433,…}。

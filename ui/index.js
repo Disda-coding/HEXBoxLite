@@ -193,6 +193,12 @@
       word = '闭眼'; sub = '浮窗收着，按 ⇧F7 放出来。';
     } else if ((e.round || 0) > 0) {
       word = '在跑'; sub = '盯着三选一，随时报分。';
+    } else if (e.phase && /progress/i.test(e.phase)) {
+      word = '对局中';
+      sub = (e.detected_hero_name ? e.detected_hero_name + ' · ' : '') + '等符文三选一。';
+      hot = true;
+    } else if (e.detected_hero_name) {
+      word = '认到人'; sub = e.detected_hero_name + '，等进对局。';
     } else {
       word = '待命'; sub = '游戏没开，我等着。';
     }
@@ -484,14 +490,19 @@
           .map((r, i) => {
             const cls = i === 0 ? 'r1' : i === 1 ? 'r2' : i === 2 ? 'r3' : '';
             const tg = r.label === '推荐' ? 'rec' : r.label === '可用' ? 'ok' : 'no';
+            const evSrc = r.delta_source === 'hexbox-matchup'
+              ? ' · 双重差分'
+              : r.delta_source === 'resg-shrunk' ? ' · 收缩' : '';
+            const evNote = r.delta_note ? ' · ' + r.delta_note : '';
             const why = r.hero_delta == null ? ''
               : r.hero_delta > 0.005 ? `本英雄 +${(r.hero_delta * 100).toFixed(1)}`
               : r.hero_delta < -0.005 ? `本英雄 −${(Math.abs(r.hero_delta) * 100).toFixed(1)}`
               : '和平均持平';
+            const whyFull = why + evSrc + evNote;
             return (
               `<div class="pk${i < 3 ? ' top' : ''}">` +
               `<div class="rk ${cls}">${String(i + 1).padStart(2, '0')}</div>` +
-              `<div class="nm">${esc(r.name)}<i>${esc(qName(r.quality))} · ${pct(r.hero_wr != null ? r.hero_wr : r.wr)} · ${esc(why)}</i></div>` +
+              `<div class="nm">${esc(r.name)}<i>${esc(qName(r.quality))} · ${pct(r.hero_wr != null ? r.hero_wr : r.wr)} · ${esc(whyFull)}</i></div>` +
               `<div class="sc">${r.score.toFixed(1)}</div>` +
               `<div class="tg ${tg}">${esc(r.label)}</div>` +
               `</div>`

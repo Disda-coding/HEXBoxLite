@@ -21,6 +21,15 @@ pub struct CandidateView {
     pub matched: bool,
     pub raw_text: String,
     pub match_score: f64,
+    /// 打分证据来源：hexbox-matchup / resg-shrunk / base-only
+    #[serde(default)]
+    pub delta_source: String,
+    /// 收缩后的置信度 n/(n+K)，0~1
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    /// 低置信 / 阶段显著性标注
+    #[serde(default)]
+    pub delta_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -57,6 +66,90 @@ pub struct Options {
     pub round: u32,
 }
 
+/// K 收缩样本量：与竞品数据 method.shrinkGames 对齐，小样本向 0 收缩
+const SHRINK_K: f64 = 16000.0;
+/// 显性的英雄内增量到分数的映射（与旧版 ×500 保持一致，便于横向比较）
+const DELTA_TO_SCORE: f64 = 500.0;
+const MAX_ADJ: f64 = 15.0;
+
+/// 一次符文评估的全部打分证据
+struct Eval {
+    adj: f64,
+    hero_wr: Option<f64>,
+    hero_games: Option<u64>,
+    hero_delta: Option<f64>,
+    source: &'static str,
+    confidence: Option<f64>,
+    note: String,
+}
+
+/// 统一评分入口：精修模型（双重差分 + K 收缩 + 伤害类型拆分）优先，ResG 降级。
+/// 两条路径都做 K 收缩，低样本不会因极端胜率虚高。
+fn evaluate(catalog: &Catalog, a: &crate::catalog::Augment, hero: Option<u64>, stage: u32) -> Eval {
+    if let Some(h) = hero {
+        if let Some(ev) = catalog.matchup_evidence(h, a.id, stage) {
+            // 竞品 delta 已经是 n/(n+K) 收缩后的值，不可重复收缩
+            let adj = (ev.delta * DELTA_TO_SCORE).clamp(-MAX_ADJ, MAX_ADJ);
+            let mut notes: Vec<&str> = Vec::new();
+            if ev.confidence < 0.5 {
+                notes.push("低置信");
+            }
+            if let (Some(shift), Some(sigma)) = (ev.stage_shift, ev.stage_sigma) {
+                if sigma > 0.0 && shift.abs() > 2.0 * sigma {
+                    notes.push(if shift > 0.0 { "阶段强势" } else { "阶段弱势" });
+                }
+            }
+            // 胜率与局数仍展示 ResG 原值，避免丢失用户熟悉的上下文
+            let (wr, games) = catalog
+                .hero_stats(h, a.id)
+                .map(|s| (Some(s.wr), Some(s.games)))
+                .unwrap_or((None, None));
+            return Eval {
+                adj,
+                hero_wr: wr,
+                hero_games: games,
+                hero_delta: Some(ev.delta),
+                source: "hexbox-matchup",
+                confidence: Some(ev.confidence),
+                note: notes.join(" · "),
+            };
+        }
+    }
+
+    if let Some(h) = hero {
+        if let Some(st) = catalog.hero_stats(h, a.id) {
+            let raw = st.delta.unwrap_or(st.wr - a.wr);
+            // ResG 的 delta 未收缩：乘以 n/(n+K) 后再打分
+            let n = st.games as f64;
+            let conf = n / (n + SHRINK_K);
+            let d = raw * conf;
+            let mut adj = (d * DELTA_TO_SCORE).clamp(-MAX_ADJ, MAX_ADJ);
+            if st.games < 300 {
+                adj = 0.0; // 极薄样本仍不参与打分，只展示
+            }
+            return Eval {
+                adj,
+                hero_wr: Some(st.wr),
+                hero_games: Some(st.games),
+                hero_delta: Some(d),
+                source: "resg-shrunk",
+                confidence: Some(conf),
+                note: if st.games < 300 { "低样本".into() } else { String::new() },
+            };
+        }
+    }
+
+    Eval {
+        adj: 0.0,
+        hero_wr: None,
+        hero_games: None,
+        hero_delta: None,
+        source: "base-only",
+        confidence: None,
+        note: String::new(),
+    }
+}
+
 /// 全局基础分：优先 hexdata 综合评分；否则由胜率线性映射（0.5→50, 0.6→90）
 fn base_score(a: &crate::catalog::Augment) -> f64 {
     if let Some(h) = a.hex_score {
@@ -90,9 +183,9 @@ pub fn rank_all(catalog: &Catalog, hero_id: u64, limit: usize) -> Vec<CandidateV
         };
         let a = &catalog.augments[ai];
         let base = base_score(a);
-        let d = st.delta.unwrap_or(st.wr - a.wr);
-        let adj = if st.games >= 300 { (d * 500.0).clamp(-15.0, 15.0) } else { 0.0 };
-        let score = (base + adj).clamp(0.0, 100.0);
+        // 控制台查询不带当前轮次，stage=0 不触发阶段标注
+        let ev = evaluate(catalog, a, Some(hero_id), 0);
+        let score = (base + ev.adj).clamp(0.0, 100.0);
         let (label, color) = grade(score, a.games);
         out.push(CandidateView {
             slot: 0,
@@ -106,12 +199,15 @@ pub fn rank_all(catalog: &Catalog, hero_id: u64, limit: usize) -> Vec<CandidateV
             wr: a.wr,
             games: a.games,
             hex_score: a.hex_score,
-            hero_wr: Some(st.wr),
-            hero_games: Some(st.games),
-            hero_delta: Some(d),
+            hero_wr: ev.hero_wr,
+            hero_games: ev.hero_games,
+            hero_delta: ev.hero_delta,
             matched: true,
             raw_text: String::new(),
             match_score: 100.0,
+            delta_source: ev.source.into(),
+            confidence: ev.confidence,
+            delta_note: ev.note,
         });
     }
     out.sort_by(|x, y| y.score.partial_cmp(&x.score).unwrap_or(std::cmp::Ordering::Equal));
@@ -130,24 +226,8 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                 let i = *i;
                 let a = &catalog.augments[i];
                 let base = base_score(a);
-                let mut adj = 0.0;
-                let mut hero_wr = None;
-                let mut hero_games = None;
-                let mut hero_delta = None;
-                if let Some(h) = opts.hero_id {
-                    if let Some(st) = catalog.hero_stats(h, a.id) {
-                        // 优先用 resg 提供的「相对本英雄胜率增量」，否则用与全局胜率做差
-                        let d = st.delta.unwrap_or(st.wr - a.wr);
-                        // 无论样本多少都展示联动数据，但只有样本够厚才参与打分
-                        hero_wr = Some(st.wr);
-                        hero_games = Some(st.games);
-                        hero_delta = Some(d);
-                        if st.games >= 300 {
-                            adj = (d * 500.0).clamp(-15.0, 15.0);
-                        }
-                    }
-                }
-                let score = (base + adj).clamp(0.0, 100.0);
+                let ev = evaluate(catalog, a, opts.hero_id, opts.stage);
+                let score = (base + ev.adj).clamp(0.0, 100.0);
                 let (label, color) = grade(score, a.games);
                 cands.push(CandidateView {
                     slot,
@@ -161,12 +241,15 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                     wr: a.wr,
                     games: a.games,
                     hex_score: a.hex_score,
-                    hero_wr,
-                    hero_games,
-                    hero_delta,
+                    hero_wr: ev.hero_wr,
+                    hero_games: ev.hero_games,
+                    hero_delta: ev.hero_delta,
                     matched: true,
                     raw_text: String::new(),
                     match_score: 100.0,
+                    delta_source: ev.source.into(),
+                    confidence: ev.confidence,
+                    delta_note: ev.note,
                 });
             }
             None => cands.push(CandidateView {
@@ -187,6 +270,9 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                 matched: false,
                 raw_text: String::new(),
                 match_score: 0.0,
+                delta_source: "base-only".into(),
+                confidence: None,
+                delta_note: String::new(),
             }),
         }
     }

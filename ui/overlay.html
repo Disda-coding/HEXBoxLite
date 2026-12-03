@@ -43,9 +43,9 @@
   #row{display:flex;justify-content:space-between;width:100%;}
 
   .tk{
-    width:322px;height:118px;box-sizing:border-box;
+    width:360px;height:152px;box-sizing:border-box;
     position:relative;
-    padding:9px 12px 7px 13px;
+    padding:12px 14px 9px 15px;
     border:1.5px solid var(--ink);
     background:
       url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='110' height='110'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.86' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='110' height='110' filter='url(%23n)' opacity='.20'/%3E%3C/svg%3E"),
@@ -71,10 +71,10 @@
   /* 角标 */
   .tk .rk{
     position:absolute;left:8px;top:8px;
-    width:26px;height:26px;
+    width:31px;height:31px;
     display:grid;place-items:center;
     font-family:"Bahnschrift","DIN Condensed",Impact,sans-serif;
-    font-size:15px;font-weight:800;
+    font-size:18px;font-weight:800;
     background:var(--ink);color:#f3e9d3;
     transform:rotate(-4deg);
   }
@@ -83,16 +83,16 @@
   .tk.r3 .rk{background:#4b4137;}
 
   .tk .hd{
-    margin-left:34px;
+    margin-left:39px;
     display:flex;align-items:baseline;gap:7px;
   }
   .tk .nm{
-    font-size:16.5px;font-weight:800;letter-spacing:.02em;
+    font-size:20px;font-weight:800;letter-spacing:.02em;
     line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
     flex:0 1 auto;max-width:74%;
   }
   .tk .q{
-    flex:none;font-size:9px;letter-spacing:.1em;
+    flex:none;font-size:10.5px;letter-spacing:.1em;
     padding:0 5px;border:1px solid rgba(23,19,14,.55);
     color:var(--ink-2,#4b4137);background:rgba(255,255,255,.4);
   }
@@ -101,34 +101,51 @@
   .tk .q.silver{border-color:#7d7060;color:#5c5347;}
 
   .tk .sc{
-    margin:5px 0 0 34px;
+    margin:7px 0 0 39px;
     display:flex;align-items:flex-end;gap:9px;
   }
   .tk .num{
     font-family:"Bahnschrift","DIN Condensed",Impact,sans-serif;
-    font-size:30px;font-weight:800;line-height:.86;letter-spacing:-.01em;
+    font-size:42px;font-weight:800;line-height:.86;letter-spacing:-.01em;
   }
   .tk .num small{
-    font-size:15px;font-weight:700;opacity:.55;
+    font-size:19px;font-weight:700;opacity:.55;
     vertical-align:baseline;letter-spacing:0;
   }
   .tk .tag{
-    font-size:11px;font-weight:800;letter-spacing:.14em;
-    padding:1px 7px 2px;margin-bottom:1px;
+    font-size:12.5px;font-weight:800;letter-spacing:.14em;
+    padding:2px 8px 3px;margin-bottom:2px;
     color:#f7efdc;
   }
   .tk .tag.good{background:var(--pine);}
   .tk .tag.mid{background:var(--mustard);color:var(--ink);}
   .tk .tag.bad{background:#6b6055;}
 
+  /* ResG 胜率行：整张卡最该看清的一行 */
+  .tk .rw{
+    margin:6px 0 0 39px;
+    display:flex;align-items:baseline;gap:6px;
+    font-size:15px;font-weight:700;color:#3f372c;letter-spacing:.02em;
+  }
+  .tk .rw b{font-size:19px;font-weight:800;color:var(--ink);}
+  .tk .rw i{font-style:normal;font-size:14px;font-weight:800;}
+  .tk .rw i.hi{color:#c23b1c;}
+  .tk .rw i.lo{color:#2f7a3f;}
+  .tk .rw .gm{margin-left:auto;font-size:11px;font-weight:700;color:#7a6f60;}
+
   .tk .mt{
-    margin:6px 0 0 34px;
+    margin:4px 0 0 39px;
     font-family:"Cascadia Mono",Consolas,monospace;
-    font-size:10px;line-height:1.35;letter-spacing:.02em;color:#4b4137;
+    font-size:12.5px;line-height:1.35;letter-spacing:.02em;color:#4b4137;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
   .tk .mt b{color:var(--ink);font-weight:700;}
   .tk .mt em{font-style:normal;color:var(--rust);}
+  .tk .mt .ev{
+    margin-left:6px;padding:0 4px;border:1px solid #a89a80;border-radius:2px;
+    font-size:10.5px;font-weight:700;color:#6b5c42;
+  }
+  .tk .mt .ev.note{border-color:var(--rust);color:var(--rust);}
 
   /* 未识别 */
   .tk.unk{

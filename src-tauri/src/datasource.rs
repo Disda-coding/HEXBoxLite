@@ -224,6 +224,7 @@ impl<F: Fn(String)> Progress<F> {
             champ_by_id: HashMap::new(),
             champ_norm: HashMap::new(),
             name_index: HashMap::new(),
+            matchup: None,
         };
         cat.finalize();
         cat.save(cache_dir)?;
