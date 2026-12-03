@@ -139,6 +139,30 @@ pub fn run() -> Result<()> {
             });
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // 关主窗口 = 退出整个程序：浮窗/出装窗是独立窗口，
+            // 不处理的话主窗关了进程还活着，后台仍在截屏识别。
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    for label in ["overlay", "gear"] {
+                        if let Some(w) = app.get_webview_window(label) {
+                            let _ = w.hide();
+                        }
+                    }
+                    {
+                        let state = app.state::<Shared>();
+                        let guard = state.engine.lock();
+                        if let Ok(mut e) = guard {
+                            e.enabled = false;
+                            e.overlay_visible = false;
+                        }
+                    }
+                    log::info!("主窗口关闭，退出进程");
+                    app.exit(0);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_state,
             update_settings,
