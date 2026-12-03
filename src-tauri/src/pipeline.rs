@@ -109,7 +109,7 @@ pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     let win = WebviewWindowBuilder::new(app, "gear", WebviewUrl::App("gear.html".into()))
         .title("HexLite Gear")
-        .inner_size(280.0, 120.0)
+        .inner_size(242.0, 95.0)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -148,8 +148,8 @@ fn hide_gear(app: &tauri::AppHandle) {
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
-    let w = (280.0 * s).round() as u32;
-    let h = (120.0 * s).round() as u32;
+    let w = (242.0 * s).round() as u32;
+    let h = (95.0 * s).round() as u32;
     let x = ox + game_w - w as i32 - (6.0 * s).round() as i32;
     // 贴着游戏右上角 FPS / 延迟那一行的下面
     let y = oy + (60.0 * s).round() as i32;
