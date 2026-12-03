@@ -232,15 +232,38 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
     }
 }
 
+/// 距上次拉起 PowerShell 的秒级时间戳，用于限流：这条兜底路径以前每次轮询（5s）
+/// 都会起一个 powershell.exe，窗口可见时会疯狂闪黑框。现在最多 30 秒一次。
+static LAST_PS_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const PS_MIN_INTERVAL_SECS: u64 = 30;
+
 fn parse_client_cmdline() -> Result<Option<(u16, String)>> {
+    use std::sync::atomic::Ordering;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let last = LAST_PS_AT.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < PS_MIN_INTERVAL_SECS {
+        return Ok(None);
+    }
+    LAST_PS_AT.store(now, Ordering::Relaxed);
+
     let ps = which_powershell()?;
-    let out = std::process::Command::new(ps)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\" | Select-Object -First 1 -ExpandProperty CommandLine",
-        ])
+    let mut cmd = std::process::Command::new(ps);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\" | Select-Object -First 1 -ExpandProperty CommandLine",
+    ]);
+    // CREATE_NO_WINDOW：不弹控制台窗口。漏了它的表现就是每隔几秒闪一次黑框。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
         .output()
         .context("调用 PowerShell 查询客户端进程失败")?;
     let txt = String::from_utf8_lossy(&out.stdout).to_string();
