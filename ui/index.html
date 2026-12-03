@@ -216,7 +216,7 @@ body{
 .band-r .lead{font-size:10px;letter-spacing:.26em;color:var(--ink-3);text-transform:uppercase;}
 .slots{display:grid;gap:6px;}
 .slot{
-  display:grid;grid-template-columns:22px minmax(0,1fr);align-items:center;gap:8px;
+  display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;gap:8px;
   border:1.5px solid rgba(23,19,14,.5);background:rgba(255,255,255,.3);
   padding:4px 8px;min-height:26px;
 }
@@ -225,6 +225,12 @@ body{
   font-family:"Songti SC","SimSun",serif;font-size:13px;color:var(--ink);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
+.slot i{
+  font-family:"Bahnschrift",monospace;font-style:normal;font-size:9px;color:var(--ink-3);
+  letter-spacing:.04em;opacity:0;transition:opacity .2s;
+}
+.slot i.on{opacity:1;}
+.slot i.ok{color:var(--pine);}
 .slot.empty span{color:var(--ink-3);font-family:inherit;font-size:11px;}
 .slot.hit{border-color:rgba(59,90,56,.75);background:rgba(59,90,56,.09);}
 
@@ -733,9 +739,9 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
       <div class="band-r">
         <div class="lead">这次认到的</div>
         <div class="slots">
-          <div class="slot empty"><b>01</b><span>空</span></div>
-          <div class="slot empty"><b>02</b><span>空</span></div>
-          <div class="slot empty"><b>03</b><span>空</span></div>
+          <div class="slot empty"><b>01</b><span>空</span><i></i></div>
+          <div class="slot empty"><b>02</b><span>空</span><i></i></div>
+          <div class="slot empty"><b>03</b><span>空</span><i></i></div>
         </div>
       </div>
     </section>
@@ -773,6 +779,7 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
               <div><dt>英雄</dt><dd id="kvHero">—</dd></div>
               <div><dt>识别框</dt><dd id="kvRects">—</dd></div>
               <div><dt>匹配阈值</dt><dd id="kvCutoff">—</dd></div>
+              <div><dt>确认门槛</dt><dd id="kvConfirm">—</dd></div>
             </dl>
           </div>
         </div>
@@ -1024,6 +1031,10 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
           <div class="field">
             <label>认不准门槛</label>
             <div class="inl"><input class="inp" id="inCutoff" type="number" min="50" max="100" step="1" /> 分</div>
+          </div>
+          <div class="field">
+            <label>确认门槛</label>
+            <div class="inl"><input class="inp" id="inConfirm" type="number" min="30" max="99" step="1" /> % · 连续 <input class="inp" id="inFrames" type="number" min="1" max="8" step="1" /> 帧</div>
           </div>
           <div class="field">
             <label>浮窗位置</label>

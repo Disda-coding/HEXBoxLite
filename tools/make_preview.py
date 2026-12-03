@@ -195,9 +195,15 @@ def main() -> int:
         "hexbox": build_hexbox(proj, cat, local),
         "state": {
             "version": "0.1.0-preview",
-            "settings": {"manual_hero_id": 157, "lcu_enabled": False},
+            "settings": {"manual_hero_id": 157, "lcu_enabled": True, "use_detector": True,
+                         "monitor_index": 0, "poll_interval_ms": 300,
+                         "game_width": 2560, "game_height": 1440,
+                         "overlay_offset_y": 24, "overlay_scale": 1.0,
+                         "match_cutoff": 78,
+                         "confirm_min_confidence": 0.62, "confirm_min_frames": 2},
             "catalog": {"patch": cat["meta"]["patch"], "generated_at": cat["meta"].get("generated_at"),
-                        "augments": len(cat["augments"]), "champions": len(cat["champions"])},
+                        "augments": len(cat["augments"]), "champions": len(cat["champions"]),
+                        "hex_scored": sum(1 for a in cat["augments"] if a.get("hex_score") is not None)},
             "rects": [],
         },
     }
@@ -231,7 +237,9 @@ MOCK_JS = """
             engine: {
               enabled: true, overlay_visible: false, detected_hero: st.settings.manual_hero_id,
               detected_hero_name: (M.heroes.find((h) => h.id === st.settings.manual_hero_id) || {}).name,
-              hero_source: 'MANUAL', phase: '', last_ocr: '', last_ocr_ms: 0, round: 1, status: 'preview',
+              hero_source: 'MANUAL', phase: '', last_ocr: ['不动如山', '大地苏醒', '重量级选手'],
+              last_conf: [0.98, 0.87, 0.58], payload_conf: 0.87, confirmed_slots: 2,
+              last_ocr_ms: 24, round: 1, status: 'preview',
             },
             logs: ['[preview] 离线预览：数据来自本机 catalog.json，不代表实时结果'],
             building: false,

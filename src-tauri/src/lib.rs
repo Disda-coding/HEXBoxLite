@@ -17,6 +17,7 @@ pub mod pipeline;
 pub mod preprocess;
 pub mod recommender;
 pub mod selftest;
+pub mod stability;
 
 use anyhow::Result;
 use config::Settings;
@@ -268,6 +269,9 @@ fn get_state(state: tauri::State<'_, Shared>) -> serde_json::Value {
             "hero_source": engine.hero_source,
             "phase": engine.phase,
             "last_ocr": engine.last_raw,
+            "last_conf": engine.last_conf,
+            "payload_conf": engine.payload_conf,
+            "confirmed_slots": engine.confirmed_slots,
             "last_ocr_ms": engine.last_ocr_ms,
             "round": engine.round,
             "status": engine.status,
@@ -295,6 +299,12 @@ fn update_settings(state: tauri::State<'_, Shared>, patch: serde_json::Value) ->
         }
         if let Some(v) = patch.get("match_cutoff").and_then(|v| v.as_f64()) {
             s.match_cutoff = v;
+        }
+        if let Some(v) = patch.get("confirm_min_confidence").and_then(|v| v.as_f64()) {
+            s.confirm_min_confidence = v.clamp(0.30, 0.99);
+        }
+        if let Some(v) = patch.get("confirm_min_frames").and_then(|v| v.as_u64()) {
+            s.confirm_min_frames = (v as u32).clamp(1, 8);
         }
         if let Some(v) = patch.get("lcu_enabled").and_then(|v| v.as_bool()) {
             s.lcu_enabled = v;

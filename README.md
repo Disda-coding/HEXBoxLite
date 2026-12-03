@@ -30,6 +30,7 @@ HexLite/
 │  ├─ src/preprocess.rs   灰度·对比度拉伸·反色·缩放到高 48
 │  ├─ src/ocr.rs          PP-OCRv5 推理 + CTC 贪心解码
 │  ├─ src/matcher.rs      模糊匹配（分级阈值）
+│  ├─ src/stability.rs    多帧置信度累计 + 目录确认门槛
 │  ├─ src/catalog.rs      目录结构与相似度函数
 │  ├─ src/datasource.rs   ResG / Hexdata 抓取与缓存
 │  ├─ src/recommender.rs  评分公式与标签
@@ -196,7 +197,7 @@ hexlite.exe --live     # 打印实时接口给的英雄名和匹配到的英雄 
 - 至少 2 个框里存在「亮金色文字」像素（V≥150、R≥G、R-B≥30、G-B≥12，占比 0.2%~50%）；
 - 且画面有足够梯度（std > 8）。
 
-OCR 之后还要求**至少匹配上 2 个符文名**才显示叠加层，所以聊天框、英雄名牌、结算界面之类的文字不会被当成三选一。
+OCR 之后还要过**多帧确认**（对标竞品 `average_confidence` + `CATALOGUE_CONFIRM_MIN_CONFIDENCE`）：同一槽位认到同一符文至少 2 帧、多帧平均置信度过 62%、且至少 2 个槽位确认才显示叠加层。动画期只认到半个名字、单帧误读都会被挡掉；确认后偶发漏检 3 帧内沿用旧值，不会闪。门槛可在控制台「确认门槛 / 连续帧数」调整，日志里的 `累计确认 2/3（最弱 88%，门槛 62% / 2 帧）` 就是这条判定。
 
 ## 排障
 - 叠加层不出现：先看 `%LOCALAPPDATA%\HexLite\hexlite.log`，日志会记录 `未通过三选一判定` 时三个框的 mean/std/gold、`识别完成 … 命中 n/3`、`叠加层显示 …`、`[ui] render n 项`，能直接判断是坐标偏了、画面判定没过，还是 OCR 认错。

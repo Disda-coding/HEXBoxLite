@@ -150,7 +150,7 @@ own-card-detector.onnx → 64×64 中心热图 → 取 3 个峰值
 PP-OCRv5_mobile_rec
   ↓
 matcher：归一化 + 别名展开 + rapidfuzz，阈值 78
-  ↓ 至少命中 2 个才认为"确实是三选一"
+  ↓ 多帧置信度累计 + 目录确认门槛（§4.5）：≥2 个槽位确认才上屏
 recommender → 事件 → overlay
 ```
 
@@ -176,6 +176,41 @@ recommender → 事件 → overlay
 | 单张裁剪 OCR | 7~9ms |
 | 一次三选一（3 张） | 20~30ms |
 | 轮询间隔 | 250ms |
+
+### 4.5 多帧置信度累计 + 目录确认门槛
+
+对标竞品 OCR 边车协议里的 `observed_confidences` / `average_confidence` /
+`payload_confidence` / `CATALOGUE_CONFIRM_MIN_CONFIDENCE`：**单帧匹配不再直接上屏**。
+实现见 `src-tauri/src/stability.rs`。
+
+| 参数 | 默认 | 作用 |
+| --- | --- | --- |
+| 单帧可信度 | `0.55 × 匹配分/100 + 0.45 × OCR 概率` | 匹配分与 OCR 概率任一很差都算差帧 |
+| 单帧目录门槛 | 0.55 | 低于它这一帧根本不计入累计 |
+| 确认门槛 | 0.62（`CATALOGUE_CONFIRM_MIN_CONFIDENCE`） | 同一槽位同一符文的**多帧平均**过线才算确认 |
+| 最少帧数 | 2 | 首次确认至少两帧；手动「现在截一张」强制为 1 |
+| hold 窗口 | 3 帧 | 确认后漏检 3 帧内沿用旧值，避免叠加层闪 |
+| 衰减 | 0.55 / 帧 | 超过 hold 后逐帧衰减，过期卡尽快放弃 |
+
+规则：
+
+1. 同一槽位 + 同一符文的多帧观测 → 置信度取滑动平均（竞品 `average_confidence` 口径），
+   所以「每帧都只有 58%」重复十次仍然是 58%，不会靠帧数把证据堆出来；
+2. 换符文（这一帧认出别的名字）→ 旧卡立刻不再沿用，新候选从 1 帧重新累计，避免旧卡挂在新卡上；
+3. 上屏条件 = **至少 2 个槽位确认** 且 **最弱已确认槽位 ≥ 门槛**（木桶口径，不拿平均分掩盖短板）；
+4. 连续 6 次（约 1.5 秒）没通过 → `overlay-clear` + 状态写「识别失败，正在重试…」；
+5. 控制台可调「确认门槛 / 连续帧数」（`confirm_min_confidence` / `confirm_min_frames`），
+   单帧 01~03 槽位右上角显示累计置信度，过门槛标绿。
+
+逐帧轨迹可用 `cargo run --example confirm_trace` 复现（不接游戏，纯算法演示）：
+
+```
+A. 干净三卡        帧1 无 → 帧2 三槽 98% 上屏
+B. 动画期噪声      前两帧半截/认错卡都不上，稳定后第 2 帧才上
+C. 确认后漏检      漏 1 帧仍沿用旧值（hold），不闪
+D. 持续 45%        永远低于单帧门槛，一帧都不计
+E. 手动单帧        min_frames=1，当帧出结果
+```
 
 ---
 
@@ -260,7 +295,9 @@ layout = [
 | 每帧重复 set_position/show | `shown_geom` 缓存几何，几何不变就不动窗口 |
 | 判定抖动 hide/show 交替 | 连续 8 帧（约 2 秒）判定失败才隐藏 |
 
-**刷新后"没反应"的修复**：新增 `weak_count` —— 画面像三选一但连续 6 次命中 <2，就 `emit overlay-clear` 并写状态「识别失败，正在重试…」，避免旧结果一直挂着让人以为没刷新。
+**刷新后"没反应"的修复**：新增 `weak_count` —— 画面像三选一但连续 6 次没通过确认门槛（§4.5），
+就 `emit overlay-clear` 并写状态「识别失败，正在重试…」，避免旧结果一直挂着让人以为没刷新。
+叠加层显示与否只看「确认结果」，不再看单帧命中数：动画期一帧认到半截名字不会闪出错误卡。
 
 ---
 
@@ -328,7 +365,11 @@ layout = [
 | 裁切尺寸 | 400×72 | `pipeline.rs` |
 | 三卡等高容差 | 3% 卡高 | `pipeline.rs` |
 | 三卡间距容差 | 5% 卡宽，区间 10%~35% | `pipeline.rs` |
-| 命中下限 | ≥2 / 3 | `pipeline.rs` |
+| 命中下限 | ≥2 / 3 确认 | `pipeline.rs` |
+| 单帧目录门槛 | 0.55 | `stability.rs` |
+| 确认门槛 | 0.62（累计平均） | `settings.confirm_min_confidence` |
+| 确认帧数 | 2 帧（手动 1 帧） | `settings.confirm_min_frames` |
+| hold / 衰减 | 3 帧 / 0.55 | `stability.rs` |
 | miss 隐藏阈值 | 8 帧 | `pipeline.rs` |
 | weak 清空阈值 | 6 次 | `pipeline.rs` |
 | 出装窗刷新 | 500ms | `pipeline.rs` |

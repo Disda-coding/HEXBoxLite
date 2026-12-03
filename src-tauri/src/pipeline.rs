@@ -46,6 +46,16 @@ pub struct Engine {
     pub gear_geom: Option<(i32, i32, u32, u32)>,
     pub gear_sig: Option<u64>,
     pub last_gear_sync: Option<Instant>,
+    /// 多帧置信度累计 + 目录确认门槛（对标 HexBox 边车协议）
+    pub tracker: crate::stability::Tracker,
+    /// 每槽位当前累计置信度，界面显示用
+    pub last_conf: Vec<f64>,
+    /// 整体可信度：已确认槽位里最弱的那个
+    pub payload_conf: f64,
+    /// 已确认槽位数
+    pub confirmed_slots: usize,
+    /// 连续多少帧画面签名没变（用于「没确认就再跑几帧、确认后立刻停止 OCR」）
+    pub same_sig: u8,
 }
 
 impl Default for Engine {
@@ -79,6 +89,11 @@ impl Default for Engine {
             gear_geom: None,
             gear_sig: None,
             last_gear_sync: None,
+            tracker: crate::stability::Tracker::new(),
+            last_conf: vec![0.0; 3],
+            payload_conf: 0.0,
+            confirmed_slots: 0,
+            same_sig: 0,
         }
     }
 }
@@ -109,7 +124,7 @@ pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     let win = WebviewWindowBuilder::new(app, "gear", WebviewUrl::App("gear.html".into()))
         .title("HexLite Gear")
-        .inner_size(242.0, 95.0)
+        .inner_size(226.0, 95.0)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -148,7 +163,7 @@ fn hide_gear(app: &tauri::AppHandle) {
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
-    let w = (242.0 * s).round() as u32;
+    let w = (226.0 * s).round() as u32;
     let h = (95.0 * s).round() as u32;
     let x = ox + game_w - w as i32 - (6.0 * s).round() as i32;
     // 贴着游戏右上角 FPS / 延迟那一行的下面
@@ -524,6 +539,12 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             e.last_payload = None;
             e.hero_sig = None;
             e.hero_mode = false;
+            e.same_sig = 0;
+            // 这轮三选一结束：累计证据清零，下一轮从零开始确认
+            e.tracker.reset();
+            e.last_conf = vec![0.0; 3];
+            e.payload_conf = 0.0;
+            e.confirmed_slots = 0;
             let overlay_visible = e.overlay_visible;
             drop(e);
             if was_hero {
@@ -552,10 +573,19 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     {
         let mut e = state.engine.lock().unwrap();
         e.miss_count = 0;
-        if !force && e.last_sig == Some(sig) {
+        let same = e.last_sig == Some(sig);
+        if same {
+            e.same_sig = e.same_sig.saturating_add(1);
+        } else {
+            e.same_sig = 0;
+            e.last_sig = Some(sig);
+        }
+        // 画面没变就不重复 OCR，但两种情况例外：
+        // ① 还没确认——多帧累计需要真的跑两帧，否则静止画面会永远停在「1 帧证据」；
+        // ② 同一张静止画面已经连跑 8 帧（约 2 秒）还是认不出来——别再白烧 CPU，等画面变。
+        if !force && same && (e.confirmed_slots >= 2 || e.same_sig >= 8) {
             return None;
         }
-        e.last_sig = Some(sig);
     }
 
     // OCR + 匹配（在阻塞线程中执行）
@@ -569,7 +599,8 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
     };
     let mut raws: Vec<(String, f64)> = vec![];
-    let mut slots: Vec<Option<usize>> = vec![];
+    // 每个槽位的单帧观测，交给多帧累计器判断
+    let mut obs: Vec<crate::stability::Observation> = vec![];
     let mut ocr_ms = 0f64;
     {
         let mut ocr_guard = state.ocr.lock().unwrap();
@@ -591,22 +622,25 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                     let text = r.text.trim().to_string();
                     let m = if plausible_text(&text) { match_augment(&text, r.confidence, &cat, s.match_cutoff) } else { None };
                     raws.push((text, m.as_ref().map(|m| m.score).unwrap_or(0.0)));
-                    slots.push(m.map(|m| m.augment_index));
+                    obs.push(crate::stability::Observation::new(
+                        m.as_ref().map(|m| m.augment_index),
+                        m.as_ref().map(|m| m.score).unwrap_or(0.0),
+                        r.confidence,
+                    ));
                 }
                 Err(err) => {
                     raws.push((format!("<OCR错误: {}>", err), 0.0));
-                    slots.push(None);
+                    obs.push(crate::stability::Observation::none());
                 }
             }
         }
     }
-    let matched = slots.iter().filter(|s| s.is_some()).count();
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
     log::info!(
-        "识别完成 {}ms/OCR {}ms 命中 {}/3: {}",
+        "识别完成 {}ms/OCR {}ms 单帧命中 {}/3: {}",
         total_ms as i64,
         ocr_ms as i64,
-        matched,
+        obs.iter().filter(|o| o.augment_index.is_some()).count(),
         raws.iter().map(|(t, sc)| format!("「{}」{:.0}", t, sc)).collect::<Vec<_>>().join(" | ")
     );
 
@@ -621,6 +655,64 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
         let _ = std::fs::write(dir.join(format!("ocr_{}.txt", ts)), format!("{:#?}", raws));
     }
+
+    // 多帧置信度累计 + 目录确认门槛：单帧命中不算确认，避免动画期把半截名字认成别的符文
+    let cfg = crate::stability::ConfirmConfig {
+        min_confidence: s.confirm_min_confidence.clamp(0.30, 0.99),
+        // 手动「现在截一张」只有一帧，强制单帧确认，保持原来的调试手感
+        min_frames: if force { 1 } else { s.confirm_min_frames.clamp(1, 8) },
+        ..Default::default()
+    };
+    let outcome = {
+        let mut e = state.engine.lock().unwrap();
+        e.tracker.observe(&obs, &cfg)
+    };
+    let slots = outcome.slots.clone();
+    let matched = outcome.confirmed;
+    {
+        let mut e = state.engine.lock().unwrap();
+        e.last_raw = raws.iter().map(|r| r.0.clone()).collect();
+        e.last_conf = (0..crops.len())
+            .map(|i| {
+                let held = outcome.confirmation.get(i).copied().unwrap_or(0.0);
+                let pend = outcome.pending.get(i).and_then(|p| *p).map(|p| p.confidence).unwrap_or(0.0);
+                held.max(pend)
+            })
+            .collect();
+        e.payload_conf = outcome.payload_confidence;
+        e.confirmed_slots = outcome.confirmed;
+        e.last_ocr_ms = ocr_ms;
+    }
+    log::info!(
+        "累计确认 {}（最弱 {:.0}%，门槛 {:.0}% / {} 帧）",
+        outcome.summary(),
+        outcome.payload_confidence * 100.0,
+        cfg.min_confidence * 100.0,
+        cfg.min_frames
+    );
+
+    if !outcome.gate_passes(&cfg) {
+        let mut e = state.engine.lock().unwrap();
+        e.weak_count = e.weak_count.saturating_add(1);
+        let weak = e.weak_count;
+        e.status = format!("识别中 {} · OCR {:.0}ms", outcome.summary(), ocr_ms);
+        if weak == 6 {
+            // 连续 6 次（约 1.5 秒）都没确认：清掉旧卡，别让上一轮结果假装有效
+            e.status = "三选一识别失败，正在重试…".into();
+            e.last_payload = None;
+            e.last_sig = None;
+            e.same_sig = 0;
+            e.last_conf = vec![0.0; 3];
+            e.payload_conf = 0.0;
+            e.confirmed_slots = 0;
+            e.tracker.reset();
+            drop(e);
+            let _ = app.emit_to("overlay", "overlay-clear", ());
+            log::info!("连续 6 次没通过确认门槛，清空叠加层等待重试");
+        }
+        return None;
+    }
+    state.engine.lock().unwrap().weak_count = 0;
 
     let hero = {
         let e = state.engine.lock().unwrap();
@@ -649,9 +741,13 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     recommender::fill_raw(&mut rec, &raws);
     rec.elapsed_ms = total_ms;
     rec.generated_at = format!("{}", chrono_now());
-    e.last_raw = raws.iter().map(|r| r.0.clone()).collect();
-    e.last_ocr_ms = ocr_ms;
-    e.status = format!("识别 {} / 3 · OCR {:.0}ms · 第 {} 轮", matched, ocr_ms, round);
+    e.status = format!(
+        "确认 {}/3 · 置信 {:.0}% · OCR {:.0}ms · 第 {} 轮",
+        matched,
+        outcome.payload_confidence * 100.0,
+        ocr_ms,
+        round
+    );
     e.last_rec = Some(rec.clone());
     // 候选内容签名：三个槽位 + 轮次 + 英雄 + 分数，都没变就不重复推送（避免页面反复重绘闪烁）
     let payload = payload_sig(&slots, round, hero, &rec);
@@ -659,24 +755,6 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     e.last_payload = Some(payload);
     let visible = e.overlay_visible;
     drop(e);
-
-    // 至少要认对 2 个才认为确实是三选一界面，避免战斗画面误触发
-    if matched < 2 {
-        // 画面确实像三选一但一个都没认出来（比如刚刷新完）：连续几次就清空旧卡，别让旧结果假装有效
-        let mut e = state.engine.lock().unwrap();
-        e.weak_count = e.weak_count.saturating_add(1);
-        let weak = e.weak_count;
-        if weak == 6 {
-            e.status = "三选一识别失败，正在重试…".into();
-            e.last_payload = None;
-            e.last_sig = None;
-            drop(e);
-            let _ = app.emit_to("overlay", "overlay-clear", ());
-            log::info!("连续 6 次没认出符文，清空叠加层等待重试");
-        }
-        return None;
-    }
-    state.engine.lock().unwrap().weak_count = 0;
 
     // 精确对齐：把三张卡的中心换算成窗口内的归一化位置（三卡不总是等距，flex 会偏）
     let card_w = (360.0 * game_scale * s.overlay_scale).round();

@@ -97,12 +97,14 @@
     $('engineSub').textContent = sub;
   }
 
-  function renderSlots(list) {
+  function renderSlots(list, confs, minConf) {
+    const need = Number(minConf) > 0 ? Number(minConf) : 0.62;
     const slots = document.querySelectorAll('.slot');
     for (let i = 0; i < slots.length; i++) {
       const txt = (list || [])[i];
       const el = slots[i];
       const span = el.querySelector('span');
+      const chip = el.querySelector('i');
       if (txt && String(txt).trim()) {
         el.classList.remove('empty');
         el.classList.add('hit');
@@ -111,6 +113,15 @@
         el.classList.add('empty');
         el.classList.remove('hit');
         span.textContent = '空';
+      }
+      // 多帧累计置信度：过确认门槛标绿，只作参考
+      const c = confs && confs[i] ? Number(confs[i]) : 0;
+      if (chip) {
+        const show = c > 0;
+        chip.textContent = show ? Math.round(c * 100) + '%' : '';
+        chip.title = '多帧累计置信度';
+        chip.classList.toggle('on', show);
+        chip.classList.toggle('ok', c >= need);
       }
     }
   }
@@ -247,7 +258,7 @@
 
     setGauge(e.last_ocr_ms || 0);
     pushSpark(e.last_ocr_ms || 0);
-    renderSlots(e.last_ocr);
+    renderSlots(e.last_ocr, e.last_conf, state.settings && state.settings.confirm_min_confidence);
 
     $('kvPhase').textContent = e.phase || '—';
     const heroName = e.detected_hero_name || '未识别';
@@ -258,6 +269,7 @@
       $('kvRects').textContent = `${r.x},${r.y} · ${r.width}×${r.height}`;
     }
     if (state.settings) $('kvCutoff').textContent = String(state.settings.match_cutoff || '—');
+    $('kvConfirm').textContent = `${e.confirmed_slots || 0}/3 · ${Math.round((e.payload_conf || 0) * 100)}%`;
 
     /* 浮窗图章 */
     const on = !!e.overlay_visible;
@@ -343,6 +355,8 @@
     $('inMonitor').value = s.monitor_index;
     $('inPoll').value = s.poll_interval_ms;
     $('inCutoff').value = s.match_cutoff;
+    $('inConfirm').value = Math.round((s.confirm_min_confidence == null ? 0.62 : s.confirm_min_confidence) * 100);
+    $('inFrames').value = s.confirm_min_frames == null ? 2 : s.confirm_min_frames;
     $('inLcu').checked = !!s.lcu_enabled;
     $('inDetector').checked = s.use_detector !== false;
     $('inOffset').value = s.overlay_offset_y;
@@ -970,6 +984,8 @@
         monitor_index: Number($('inMonitor').value || 0),
         poll_interval_ms: Number($('inPoll').value || 300),
         match_cutoff: Number($('inCutoff').value || 78),
+        confirm_min_confidence: Number($('inConfirm').value || 62) / 100,
+        confirm_min_frames: Number($('inFrames').value || 2),
         lcu_enabled: $('inLcu').checked,
         use_detector: $('inDetector').checked,
         overlay_offset_y: Number($('inOffset').value || 24),

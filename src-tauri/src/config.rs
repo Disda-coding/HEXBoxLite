@@ -17,6 +17,10 @@ pub struct Settings {
     pub poll_interval_ms: u64,
     /// 模糊匹配阈值 0~100
     pub match_cutoff: f64,
+    /// 多帧确认门槛：累计置信度 0~1，对齐竞品 CATALOGUE_CONFIRM_MIN_CONFIDENCE
+    pub confirm_min_confidence: f64,
+    /// 首次确认至少要观测到几帧（手动「现在截一张」强制为 1）
+    pub confirm_min_frames: u32,
     /// 是否启用 LCU 自动识别当前英雄
     pub lcu_enabled: bool,
     /// 手动指定英雄 id：自动识别（live/LCU）拿不到时兜底；控制台账本仍可手选优先浏览
@@ -48,6 +52,8 @@ impl Default for Settings {
             custom_rects: None,
             poll_interval_ms: 300,
             match_cutoff: 78.0,
+            confirm_min_confidence: crate::stability::CATALOGUE_CONFIRM_MIN_CONFIDENCE,
+            confirm_min_frames: 2,
             lcu_enabled: true,
             manual_hero_id: None,
             overlay_offset_y: 24,
