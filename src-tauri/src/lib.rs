@@ -117,6 +117,17 @@ pub fn run() -> Result<()> {
 
             pipeline::create_overlay(app.handle())?;
             pipeline::create_gear(app.handle())?;
+
+            // 启动后静默检查 HexBox 公开数据：缓存 24h 内不重复拉取，
+            // 请求失败只记日志并继续用缓存/内置快照，不阻塞界面。
+            tauri::async_runtime::spawn(async move {
+                let dir = config::data_dir();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let _ = hexbox::auto_refresh_if_stale(&dir, 24 * 3600);
+                })
+                .await;
+            });
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));

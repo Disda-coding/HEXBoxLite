@@ -338,3 +338,58 @@ pub fn hero_view(d: &DestinyData, hero_id: u64, formulas: &HashMap<u64, FormulaB
     }));
     serde_json::json!({ "destiny": destiny, "formula": formula })
 }
+
+/// 缓存是否过期：没有缓存视为过期（首启拉一次）。
+fn cache_is_stale(age_secs: Option<u64>, max_age_secs: u64) -> bool {
+    match age_secs {
+        Some(a) => a >= max_age_secs,
+        None => true,
+    }
+}
+
+/// 启动时静默检查：缓存超过 max_age_secs 才请求公开端点；失败只记日志，继续用缓存。
+pub fn auto_refresh_if_stale(data_dir: &Path, max_age_secs: u64) -> Result<bool> {
+    let path = cache_path(data_dir);
+    let age_secs = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| d.as_secs());
+    if !cache_is_stale(age_secs, max_age_secs) {
+        log::info!(
+            "HexBox 数据缓存仍新鲜（{} 小时），跳过启动更新",
+            age_secs.unwrap_or(0) / 3600
+        );
+        return Ok(false);
+    }
+    match refresh_destiny(data_dir, false) {
+        Ok(d) => {
+            log::info!("HexBox 数据启动更新成功：patch {}，{} 个英雄", d.patch, d.heroes.len());
+            Ok(true)
+        }
+        Err(e) => {
+            log::warn!("HexBox 数据启动更新失败，继续用缓存/内置快照：{}", e);
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_is_stale;
+
+    #[test]
+    fn missing_cache_is_stale() {
+        assert!(cache_is_stale(None, 86_400));
+    }
+
+    #[test]
+    fn fresh_cache_is_not_stale() {
+        assert!(!cache_is_stale(Some(3_600), 86_400));
+    }
+
+    #[test]
+    fn old_cache_is_stale() {
+        assert!(cache_is_stale(Some(90_000), 86_400));
+    }
+}
