@@ -104,12 +104,12 @@ fn overlay(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("overlay")
 }
 
-/// 左上角出装窗：独立小窗，贴游戏客户区左上角，和对齐三卡的叠加层互不影响
+/// 右上角出装窗：独立小窗，贴游戏客户区右上角，和对齐三卡的叠加层互不影响
 pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     let win = WebviewWindowBuilder::new(app, "gear", WebviewUrl::App("gear.html".into()))
         .title("HexLite Gear")
-        .inner_size(360.0, 240.0)
+        .inner_size(420.0, 250.0)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -137,14 +137,14 @@ fn hide_gear(app: &tauri::AppHandle) {
     }
 }
 
-/// 定位出装窗：游戏客户区左上角，往下让开顶部击杀条
-fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_scale: f64) -> tauri::Result<()> {
+/// 定位出装窗：游戏客户区**右上角**，往下让开顶部击杀条
+fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
-    let x = ox + (14.0 * s).round() as i32;
-    let y = oy + (96.0 * s).round() as i32;
-    let w = (400.0 * s).round() as u32;
+    let w = (420.0 * s).round() as u32;
     let h = (250.0 * s).round() as u32;
+    let x = ox + game_w - w as i32 - (16.0 * s).round() as i32;
+    let y = oy + (96.0 * s).round() as i32;
     let geom = (x, y, w, h);
     {
         let state = app.state::<Shared>();
@@ -236,7 +236,7 @@ fn push_gear(app: &tauri::AppHandle, hero: u64) {
     let _ = app.emit_to("gear", "gear-update", payload);
 }
 
-/// 每 500ms：知道当前英雄就把出装推到左上角，否则收起
+/// 每 500ms：真的在对局里知道英雄就把出装推到右上角，否则收起（桌面上绝不显示）
 pub fn sync_gear(app: &tauri::AppHandle) {
     let state = app.state::<Shared>();
     let s = state.settings.lock().unwrap().clone();
@@ -254,23 +254,30 @@ pub fn sync_gear(app: &tauri::AppHandle) {
         }
         e.last_gear_sync = Some(Instant::now());
     }
-    let (hero, source) = {
+    let (hero, source, phase) = {
         let e = state.engine.lock().unwrap();
-        (s.manual_hero_id.or(e.detected_hero.as_ref().map(|h| h.0)), e.hero_source.clone())
+        (e.detected_hero.as_ref().map(|h| h.0), e.hero_source.clone(), e.phase.clone())
     };
-    let Some(h) = hero else {
+    // 只认「真在对局里」：实时接口命中，或 LCU 明确说在 GameInProgress。
+    // 手选英雄只影响控制台，不在桌面上浮窗（游戏没开时贴上去很烦）。
+    let in_game = source == "live" || (source == "lcu" && phase == "GameInProgress");
+    let Some(h) = hero.filter(|_| in_game) else {
         hide_gear(app);
         return;
     };
-    // 没手选、也不是真在对局里认出来的英雄，就把窗口收起来，别浮在桌面上
-    if s.manual_hero_id.is_none() && !(source == "live" || source == "lcu") {
-        hide_gear(app);
-        return;
-    }
     ensure_hero_items(app, h);
     push_gear(app, h);
-    let (ox, oy, gs) = resolve_origin(app, &s);
-    if let Err(err) = show_gear_at(app, ox, oy, gs) {
+    // 右上角定位需要游戏客户区宽度；拿不到游戏窗口（全屏切换的瞬间）就先用设置里的分辨率
+    let (ox, oy, gw, gs) = match capture::game_client_rect() {
+        Some((x, y, w, h)) if (w as f64 / h as f64 - 16.0 / 9.0).abs() < 0.05 => {
+            (x, y, w as i32, h as f64 / 1080.0)
+        }
+        _ => {
+            let (x, y, gs) = resolve_origin(app, &s);
+            (x, y, s.game_width as i32, gs)
+        }
+    };
+    if let Err(err) = show_gear_at(app, ox, oy, gw, gs) {
         log::warn!("显示出装窗失败: {}", err);
     }
 }

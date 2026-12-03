@@ -453,6 +453,24 @@ table.book.only-resg th:nth-child(4),table.book.only-resg td:nth-child(4){displa
 #pickList{max-height:332px;overflow:auto;}
 #itemList{max-height:332px;overflow:auto;}
 
+/* 筛选行：品质 / 场次 / 搜装备 */
+.frow{display:flex;align-items:center;gap:0;flex-wrap:wrap;margin:6px 0 6px;}
+.frow button{
+  font:inherit;font-size:9.5px;letter-spacing:.1em;text-transform:none;
+  padding:2px 7px;background:none;border:1px solid rgba(23,19,14,.22);
+  color:var(--ink-3);cursor:pointer;margin-left:-1px;
+}
+.frow button:hover{color:var(--ink);border-color:rgba(23,19,14,.45);}
+.frow button.on{background:var(--rust);border-color:var(--rust);color:var(--paper);}
+.frow button.sep{margin-left:8px;}
+.frow .fsearch{
+  flex:1;min-width:74px;margin-left:8px;font:inherit;font-size:10.5px;
+  background:none;border:0;border-bottom:1px dashed rgba(23,19,14,.35);
+  color:var(--ink);padding:2px 2px 3px;outline:none;
+}
+.frow .fsearch:focus{border-bottom-color:var(--rust);}
+.frow .fsearch::placeholder{color:var(--ink-3);letter-spacing:.06em;}
+
 /* 第5件 · 装备组合 */
 .cmb{display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;
   padding:8px 0;border-bottom:1px dotted rgba(23,19,14,.22);}
@@ -813,7 +831,14 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
                 <button data-sort="wr">按胜率</button>
                 <button data-sort="quality">按品质</button>
               </div>
-              <em>和浮窗同一套打分</em>
+              <em id="pickCount">和浮窗同一套打分</em>
+            </div>
+            <div class="frow" id="pickFilter">
+              <button data-q="all" class="on">全部</button>
+              <button data-q="prismatic">棱彩</button>
+              <button data-q="gold">金</button>
+              <button data-q="silver">银</button>
+              <button data-rec="1" class="sep">只看推荐</button>
             </div>
             <div id="pickList"><div class="empty-hint">还没选英雄。</div></div>
           </div>
@@ -823,7 +848,14 @@ select.inp{font-family:inherit;font-size:12px;cursor:pointer;appearance:none;pad
                 <button data-sort="pr" class="on">按选用率</button>
                 <button data-sort="wr">按胜率</button>
               </div>
-              <em id="itemSrc">ResG</em>
+              <em id="itemCount"></em><em id="itemSrc">ResG</em>
+            </div>
+            <div class="frow" id="itemFilter">
+              <button data-g="0" class="on">全部场次</button>
+              <button data-g="300">300+</button>
+              <button data-g="800">800+</button>
+              <button data-g="1500">1500+</button>
+              <input id="itemQuery" class="fsearch" placeholder="搜装备名" spellcheck="false">
             </div>
             <div id="itemList"><div class="empty-hint">选个英雄先。</div></div>
           </div>

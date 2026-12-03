@@ -309,6 +309,10 @@
   let bookSrc = 'pick';
   let pickSort = 'score';
   let itemSort = 'pr';
+  let pickQual = 'all';
+  let pickRecOnly = false;
+  let itemMinGames = 0;
+  let itemQuery = '';
 
   function fmtN(n) {
     if (n == null) return '—';
@@ -468,11 +472,13 @@
 
   function renderPick() {
     const all = (bookData && bookData.recs) || [];
-    const recs = all.slice().sort((a, b) => pickSort === 'wr'
-      ? (b.hero_wr != null ? b.hero_wr : b.wr) - (a.hero_wr != null ? a.hero_wr : a.wr)
-      : pickSort === 'quality'
-        ? (qRank(b.quality) - qRank(a.quality)) || (b.score - a.score)
-        : 0);
+    const recs = all
+      .filter((r) => (pickQual === 'all' || r.quality === pickQual) && (!pickRecOnly || r.label === '推荐'))
+      .sort((a, b) => pickSort === 'wr'
+        ? (b.hero_wr != null ? b.hero_wr : b.wr) - (a.hero_wr != null ? a.hero_wr : a.wr)
+        : pickSort === 'quality'
+          ? (qRank(b.quality) - qRank(a.quality)) || (b.score - a.score)
+          : 0);
     $('pickList').innerHTML = recs.length
       ? recs
           .map((r, i) => {
@@ -493,6 +499,7 @@
           })
           .join('')
       : '<div class="empty-hint">这个英雄没账。</div>';
+    $('pickCount').textContent = `${recs.length} / ${all.length} 条`;
 
     const resg = (bookData && bookData.items && bookData.items.resg) || [];
     const hex = (bookData && bookData.items && bookData.items.hex) || [];
@@ -502,9 +509,13 @@
     if (!combos.length && order && order.names) {
       combos = [{ names: order.names, wr: order.wr, games: order.games, pr: order.pr, delta: order.delta }];
     }
-    combos = combos.slice().sort((a, b) => (itemSort === 'wr'
-      ? b.wr - a.wr
-      : (b.pr || 0) - (a.pr || 0)));
+    const comboTotal = combos.length;
+    combos = combos
+      .filter((c) => (!itemMinGames || (c.games || 0) >= itemMinGames)
+        && (!itemQuery || (c.names || []).join('').toLowerCase().includes(itemQuery)))
+      .sort((a, b) => (itemSort === 'wr'
+        ? b.wr - a.wr
+        : (b.pr || 0) - (a.pr || 0)));
 
     const comboRow = (c, i) => {
       const d = c.delta != null ? c.delta : null;
@@ -523,24 +534,6 @@
       );
     };
 
-    let html = '';
-    if (combos.length) {
-      html += `<div class="ihead">ResG 第5件 · ${itemSort === 'wr' ? '按胜率' : '按选用率'}<i>整条五件套，不是单件</i></div>`;
-      html += combos.map((c, i) => comboRow(c, i)).join('');
-    } else if (resg.length) {
-      html += `<div class="ihead">ResG · 单件按胜率<i>没有组合数据，退回单件</i></div>`;
-      html += resg.map((it, i) => itemRow(it, i, true)).join('');
-    }
-
-    let html = '';
-    if (combos.length) {
-      html += `<div class="ihead">ResG 第5件 · ${itemSort === 'wr' ? '按胜率' : '按选用率'}<i>整条五件套，不是单件</i></div>`;
-      html += combos.map((c, i) => comboRow(c, i)).join('');
-    } else if (resg.length) {
-      html += `<div class="ihead">ResG · 单件按胜率<i>没有组合数据，退回单件</i></div>`;
-      html += resg.map((it, i) => itemRow(it, i, true)).join('');
-    }
-
     // 胜负影响：ResG 站上惯例，正增益红、负增益绿
     const dtag = (d) => {
       if (d == null) return '';
@@ -557,6 +550,18 @@
         `</div>`
       );
     };
+
+    let html = '';
+    if (combos.length) {
+      html += `<div class="ihead">ResG 第5件 · ${itemSort === 'wr' ? '按胜率' : '按选用率'}<i>整条五件套，不是单件</i></div>`;
+      html += combos.map((c, i) => comboRow(c, i)).join('');
+    } else if (comboTotal) {
+      html += `<div class="empty-hint">筛得太狠了，一条不剩。放宽场次或清掉搜索。</div>`;
+    } else if (resg.length) {
+      html += `<div class="ihead">ResG · 单件按胜率<i>没有组合数据，退回单件</i></div>`;
+      html += resg.map((it, i) => itemRow(it, i, true)).join('');
+    }
+    $('itemCount').textContent = comboTotal ? `${combos.length} / ${comboTotal} 条` : '';
 
     $('itemSrc').textContent = combos.length ? 'ResG' : resg.length && hex.length ? 'ResG + Hexdata' : resg.length ? 'ResG' : hex.length ? 'Hexdata' : '两源都没有';
     $('itemList').innerHTML = html || '<div class="empty-hint">这个英雄还没出装数据。重新拉一次数据试试。</div>';
@@ -577,6 +582,35 @@
       if (bookData) renderPick();
     });
   });
+
+  document.querySelectorAll('#pickFilter button').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (b.getAttribute('data-rec')) {
+        pickRecOnly = !pickRecOnly;
+        b.classList.toggle('on', pickRecOnly);
+      } else {
+        pickQual = b.getAttribute('data-q');
+        document.querySelectorAll('#pickFilter button[data-q]').forEach((x) => x.classList.toggle('on', x === b));
+      }
+      if (bookData) renderPick();
+    });
+  });
+
+  document.querySelectorAll('#itemFilter button').forEach((b) => {
+    b.addEventListener('click', () => {
+      itemMinGames = Number(b.getAttribute('data-g')) || 0;
+      document.querySelectorAll('#itemFilter button').forEach((x) => x.classList.toggle('on', x === b));
+      if (bookData) renderPick();
+    });
+  });
+
+  const iq = $('itemQuery');
+  if (iq) {
+    iq.addEventListener('input', () => {
+      itemQuery = iq.value.trim().toLowerCase();
+      if (bookData) renderPick();
+    });
+  }
 
   document.querySelectorAll('#itemSort button').forEach((b) => {
     b.addEventListener('click', () => {
