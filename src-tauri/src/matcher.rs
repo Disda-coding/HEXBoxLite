@@ -83,10 +83,46 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
     // OCR 置信度低时提高要求
     let need = if ocr_conf < 0.6 { need + 6.0 } else { need };
     if score >= need {
-        Some(MatchResult { augment_index: idx, score, raw_text: raw.to_string(), ocr_confidence: ocr_conf })
-    } else {
-        None
+        return Some(MatchResult { augment_index: idx, score, raw_text: raw.to_string(), ocr_confidence: ocr_conf });
     }
+    // ③ 短名字的单字错字兜底：OCR 常把形近字认错（小蜜峰 → 小蜜蜂、死亡之坏 → 死亡之环），
+    //    这种 3~4 字名字错一个字后比例相似度只有 60 多，按阈值永远判 0。
+    //    只在「编辑距离 ≤1 且候选唯一」时认；两个名字都只差一个字就仍然拒绝，避免张冠李戴。
+    if (3..=4).contains(&qlen) && ocr_conf >= 0.5 {
+        let mut hit: Option<usize> = None;
+        let mut ambiguous = false;
+        for (i, a) in catalog.augments.iter().enumerate() {
+            if a.norm_name == q {
+                continue; // 完全一致的话上面已经返回了
+            }
+            if a.norm_name.chars().count().abs_diff(qlen) > 1 {
+                continue;
+            }
+            let d = rapidfuzz::distance::levenshtein::distance(q.chars(), a.norm_name.chars());
+            if d > 1 {
+                continue;
+            }
+            match hit {
+                None => hit = Some(i),
+                Some(p) => {
+                    // 同名条目（如「罪恶快感」与「罪恶快感！」）不算歧义
+                    if catalog.augments[p].norm_name != a.norm_name {
+                        ambiguous = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if let (Some(i), false) = (hit, ambiguous) {
+            return Some(MatchResult {
+                augment_index: i,
+                score: score.max(68.0),
+                raw_text: raw.to_string(),
+                ocr_confidence: ocr_conf,
+            });
+        }
+    }
+    None
 }
 
 /// 文本是否"像一个符文名"（过滤明显不是符文的内容）
@@ -141,5 +177,38 @@ mod tests {
         let c = cat_with(&["拯救", "夜狩"]);
         let m = match_augment("拯救", 0.95, &c, 78.0).expect("完整名字应命中");
         assert_eq!(c.augments[m.augment_index].name, "拯救");
+    }
+
+    #[test]
+    fn one_char_typo_on_three_char_name_matches() {
+        // 日志实测：「小蜜峰！」是「小蜜蜂！！！」的 OCR 误识（峰/蜂）
+        let c = cat_with(&["小蜜蜂！！！", "罪恶快感！", "死亡之环"]);
+        let m = match_augment("小蜜峰", 0.92, &c, 78.0).expect("错一个字应兜底命中");
+        assert_eq!(c.augments[m.augment_index].name, "小蜜蜂！！！");
+    }
+
+    #[test]
+    fn one_char_typo_on_four_char_name_matches() {
+        let c = cat_with(&["死亡之环", "拯救", "夜狩"]);
+        let m = match_augment("死亡之坏", 0.9, &c, 78.0).expect("死亡之坏 应命中 死亡之环");
+        assert_eq!(c.augments[m.augment_index].name, "死亡之环");
+    }
+
+    #[test]
+    fn one_char_typo_with_two_candidates_is_rejected() {
+        let c = cat_with(&["大法师", "大法帅"]);
+        assert!(match_augment("大法币", 0.9, &c, 78.0).is_none());
+    }
+
+    #[test]
+    fn two_char_names_still_strict() {
+        let c = cat_with(&["拯救", "夜狩"]);
+        assert!(match_augment("夜守", 0.9, &c, 78.0).is_none());
+    }
+
+    #[test]
+    fn long_garbage_text_is_rejected() {
+        let c = cat_with(&["死亡之环", "拯救"]);
+        assert!(match_augment("现前", 0.9, &c, 78.0).is_none());
     }
 }
