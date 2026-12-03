@@ -414,11 +414,85 @@ layout = [
 | WGC 等帧超时 | 300ms | `wgc.rs` |
 | 纯黑帧判定 | ≥99.5% 采样亮度 ≤10 或极差 <4 | `capture.rs` |
 | WGC 重试间隔 | 800ms | `capture.rs` |
+| 更新清单超时 | 连接 10s / 读 20s | `update.rs` |
+| 更新包下载超时 | 连接 15s / 读 60s（分项，不能整体超时） | `update.rs` |
+| 更新自动检查冷却 | 6 小时 | `update.rs` |
 | 热键 | Shift+F7 显隐 / F8 立即识别 / F9 隐藏 10s | `lib.rs` |
 
 ---
 
-## 12. 踩坑记录（都付过代价）
+## 12. 自动更新（minisign 验签 + 绿色包替换）
+
+竞品用 `tauri-plugin-updater` + 内置 minisign 公钥，端点 `/v1/updates/current`。
+HexLite 是**免安装绿色包**（exe + models + onnxruntime.dll），没有 NSIS 安装器，
+直接套官方插件装不了（它只会去启动安装包），所以清单格式跟 Tauri 对齐、安装动作自己做。
+
+### 12.1 流程
+
+```text
+GET latest.json（GitHub Release 的 latest/download 固定别名，可改成自建源）
+  ↓ version 比当前新？
+GET 包 → 存成 URL 里的原文件名（minisign 的 file: 要对得上）
+  ↓ sha256 对得上？
+  ↓ minisign 验签（Ed25519；预哈希 BLAKE2b-512；key id 必须等于内嵌公钥）
+  ↓ 解包到 %LOCALAPPDATA%\HexLite\update\<版本>\staging（带 zip-slip 防护）
+写 apply-<版本>-<pid>.cmd → 本进程退出 → 脚本等 PID 消失 → robocopy 覆盖 → 启动 → 自删
+```
+
+### 12.2 关键决定
+
+| 问题 | 做法 | 为什么 |
+| --- | --- | --- |
+| 为什么不用 tauri-plugin-updater | 自己写 `update.rs`，清单形状照抄 Tauri | 绿色包没有安装器，插件只会去 `ShellExecute` 安装包 |
+| 验签放在哪一步 | 下载完、解包前 | 验不过就一个文件都不落地 |
+| trusted comment 里的 `file:` | 用 URL 里的原文件名落盘 | 存成 `payload.zip` 会跟签名里的名字对不上（自测第一版就踩了） |
+| 换文件 | 独立 `.cmd` + `robocopy /E /IS` | 运行中的 exe 不能覆盖；robocopy 不删包里没有的文件（用户自己的东西留着） |
+| 失败回滚 | 覆盖前 `copy exe exe.bak`，robocopy 退出码 ≥8 时回滚 | 半截更新比不更新更糟 |
+| 装完怎么确认 | `pending.json` 记目标版本，下次启动比对 | 启动日志里能直接看到「更新完成 / 没生效」 |
+| 装在 Program Files | 先写探针文件，不可写就明确报错 | 免得脚本静默失败 |
+
+### 12.3 密钥与发版
+
+- 私钥 `.keys/updater.key`（**不进仓库**，`.gitignore` 已忽略）；公钥内嵌在 `src-tauri/keys/updater.pub`，
+  用 `include_str!` 编进二进制。换密钥 = 老版本再也收不到更新，只能让用户手动换包。
+- 生成：`cargo run --example minisign_tool -- keygen --out ..\.keys`
+- 发版：`.\build.ps1 -Release` → `dist\HexLite_<ver>_x64.zip` + `.minisig` + `latest.json`；
+  加 `-Publish` 直接 `gh release create`。
+- 格式与 minisign 互通：`Ed`（直接签原文）与 `ED`（BLAKE2b-512 预哈希）都认，key id 与
+  trusted comment 的全局签名都校验。
+
+### 12.4 自测（不联网、不动安装目录）
+
+`cargo run --example update_selftest`：本地起 HTTP 服务当发布服务器，跑 8 项。
+
+```text
+PASS A 检查更新：本机 v0.1.0，远端 v9.9.9，phase=available
+PASS A 下载 + 验签 + 解包：3 个文件，358 字节
+PASS B 篡改包（清单带 sha256）：sha256 对不上
+PASS C 篡改包（清单没写 sha256，只能靠签名）：签名校验失败
+PASS D 换成项目正式公钥：密钥 ID 不一致
+PASS E 清单里没有签名：拒绝安装
+PASS F 同版本：phase=latest，不留待装清单
+PASS G 换文件脚本：exe/README 已换新，models 到位，用户文件没被删
+```
+
+再加一项「验真货」：`cargo run --example update_selftest -- --dir ..\dist`，把 `build.ps1 -Release`
+真实产出的 `latest.json` + zip + 签名用**内嵌公钥**从头验一遍（相当于「这就是线上发布，客户端能不能装」）：
+
+```text
+PASS 清单可读且内嵌公钥认它：本机 v0.1.0，远端 v0.1.0，phase=latest
+PASS 真实包通过 sha256 + minisign 并解包：8 个文件，39.3 MB（含 hexlite.exe）
+```
+
+### 12.5 已知限制
+
+- 整包更新，没做差分（当前 zip ~39MB），用带宽换简单可靠。
+- 没有灰度/分渠道：清单里只有一个 `windows-x86_64`。
+- 换文件脚本依赖 `robocopy` 与 `tasklist`（Win7+ 自带）；失败会回滚并写 `%LOCALAPPDATA%\HexLite\update.log`。
+
+---
+
+## 13. 踩坑记录（都付过代价）
 
 | 现象 | 真因 | 对策 |
 | --- | --- | --- |
@@ -435,7 +509,7 @@ layout = [
 
 ---
 
-## 13. TODO
+## 14. TODO
 
 ### P0 · 实机验证（代码已就位，等一次真实对局）
 
@@ -454,6 +528,7 @@ layout = [
 
 ### P2 · 工程
 
+- [x] 自动更新 + minisign 验签（`update.rs` / `minisign.rs`，见 §12；绿色包自替换，不装安装器）
 - [ ] 打包成安装包（`bundle.active = true` + 图标 + 首次运行引导）
 - [ ] 多显示器选择（现在固定 `monitor_index = 0`）
 - [ ] Hexdata 出装预热（后台低速率补全 173 个英雄，避免首次卡 4s）
@@ -461,7 +536,7 @@ layout = [
 
 ---
 
-## 14. 不足与风险
+## 15. 不足与风险
 
 **数据侧**
 
@@ -487,7 +562,7 @@ layout = [
 
 ---
 
-## 15. 速查
+## 16. 速查
 
 ```powershell
 # 构建（必须在 HexLite 根目录）

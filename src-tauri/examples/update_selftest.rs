@@ -23,6 +23,14 @@ static FAILS: AtomicUsize = AtomicUsize::new(0);
 static ROUTES: OnceLock<Arc<Mutex<HashMap<String, Vec<u8>>>>> = OnceLock::new();
 
 fn main() -> Result<()> {
+    // --dir <dist 目录>：不造假的包，直接把真实发布产物（latest.json + zip + 签名）
+    // 用内置公钥从头验一遍，等于「如果这就是线上发布，客户端能不能装」。
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--dir") {
+        let dir = args.get(i + 1).context("--dir 后面要跟发布目录")?;
+        return real_dir(Path::new(dir));
+    }
+
     let root = std::env::temp_dir().join(format!("hexlite-update-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;
@@ -51,11 +59,11 @@ fn main() -> Result<()> {
     let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    routes.lock().unwrap().insert("/payload.zip".into(), data.clone());
+    routes.lock().unwrap().insert("/HexLite_9.9.9_x64.zip".into(), data.clone());
     let mut tampered = data.clone();
     let mid = tampered.len() / 2;
     tampered[mid] ^= 0x01;
-    routes.lock().unwrap().insert("/tampered.zip".into(), tampered);
+    routes.lock().unwrap().insert("/bad/HexLite_9.9.9_x64.zip".into(), tampered);
     ROUTES.set(routes.clone()).ok();
     serve(listener, routes.clone());
     println!("[准备] 本地发布服务 http://127.0.0.1:{}\n", port);
@@ -66,7 +74,7 @@ fn main() -> Result<()> {
     // ---------------- A. 正常一版
     put(
         "/latest.json",
-        manifest("9.9.9", &format!("{}/payload.zip", base), data.len() as u64, Some(&digest), Some(&sig_text)),
+        &manifest("9.9.9", &format!("{}/HexLite_9.9.9_x64.zip", base), data.len() as u64, Some(&digest), Some(&sig_text)),
     );
     match update::check(&manifest_url, &pair.pub_text, false) {
         Ok(s) if s.phase == "available" && s.version == "9.9.9" => {
@@ -98,22 +106,22 @@ fn main() -> Result<()> {
     };
 
     // ---------------- B/C/D/E 负例
-    let m = manifest("9.9.8", &format!("{}/tampered.zip", base), 0, Some(&digest), Some(&sig_text));
+    let m = manifest("9.9.8", &format!("{}/bad/HexLite_9.9.9_x64.zip", base), 0, Some(&digest), Some(&sig_text));
     expect_err("B 篡改包（清单带 sha256）", update::stage(&m, &pair.pub_text, |_, _| {}), &["sha256"]);
 
-    let m = manifest("9.9.8", &format!("{}/tampered.zip", base), 0, None, Some(&sig_text));
+    let m = manifest("9.9.8", &format!("{}/bad/HexLite_9.9.9_x64.zip", base), 0, None, Some(&sig_text));
     expect_err("C 篡改包（清单没写 sha256，只能靠签名）", update::stage(&m, &pair.pub_text, |_, _| {}), &["签名"]);
 
-    let m = manifest("9.9.8", &format!("{}/payload.zip", base), 0, None, Some(&sig_text));
+    let m = manifest("9.9.8", &format!("{}/HexLite_9.9.9_x64.zip", base), 0, None, Some(&sig_text));
     expect_err("D 换成项目正式公钥（key id 必须对不上）", update::stage(&m, update::EMBEDDED_PUBKEY, |_, _| {}), &["密钥 ID"]);
 
-    let m = manifest("9.9.8", &format!("{}/payload.zip", base), 0, None, None);
+    let m = manifest("9.9.8", &format!("{}/HexLite_9.9.9_x64.zip", base), 0, None, None);
     expect_err("E 清单里没有签名", update::stage(&m, &pair.pub_text, |_, _| {}), &["签名"]);
 
     // ---------------- F. 版本没变
     put(
         "/latest.json",
-        manifest(update::current(), &format!("{}/payload.zip", base), data.len() as u64, Some(&digest), Some(&sig_text)),
+        &manifest(update::current(), &format!("{}/HexLite_9.9.9_x64.zip", base), data.len() as u64, Some(&digest), Some(&sig_text)),
     );
     match update::check(&manifest_url, &pair.pub_text, false) {
         Ok(s) if s.phase == "latest" && update::pending_manifest().is_none() => {
@@ -190,6 +198,76 @@ fn bad(msg: &str) {
     println!("FAIL  {}", msg);
 }
 
+/// 拿真实的发布产物验一遍：清单/包/签名都是 `build.ps1 -Release` 出来的那份
+fn real_dir(dir: &Path) -> Result<()> {
+    let manifest_path = dir.join("latest.json");
+    let text = std::fs::read_to_string(&manifest_path)
+        .with_context(|| format!("读不到 {}，先跑 build.ps1 -Release", manifest_path.display()))?;
+    let mut manifest: update::Manifest = serde_json::from_str(&text).context("latest.json 不是合法清单")?;
+
+    // 把包地址换成本地 HTTP，其余字段（sha256 / 签名）原样保留
+    let entry = manifest.entry().cloned().context("清单里没有 windows-x86_64")?;
+    let asset = entry
+        .url
+        .split('/')
+        .next_back()
+        .context("清单里的下载地址没有文件名")?
+        .to_string();
+    let zip = dir.join(&asset);
+    if !zip.is_file() {
+        bail!("清单指向的包不在目录里：{}", zip.display());
+    }
+
+    let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    routes.lock().unwrap().insert(format!("/{}", asset), std::fs::read(&zip)?);
+    routes.lock().unwrap().insert("/latest.json".into(), text.clone().into_bytes());
+    ROUTES.set(routes.clone()).ok();
+    serve(listener, routes.clone());
+
+    let local = format!("http://127.0.0.1:{}/{}", port, asset);
+    println!("发布目录 {}", dir.display());
+    println!("清单版本 v{}，包 {}（{}）", manifest.version, asset, human(entry.size));
+    println!("本地地址 {}\n", local);
+
+    if let Some(p) = manifest.platforms.get_mut(update::platform_key()) {
+        p.url = local;
+    }
+
+    match update::check(&format!("http://127.0.0.1:{}/latest.json", port), update::EMBEDDED_PUBKEY, false) {
+        Ok(s) => ok(&format!("清单可读且内嵌公钥认它：本机 v{}，远端 v{}，phase={}", s.current, s.version, s.phase)),
+        Err(e) => bad(&format!("清单检查失败：{}", first_line(&format!("{:#}", e)))),
+    }
+
+    match update::stage(&manifest, update::EMBEDDED_PUBKEY, |_, _| {}) {
+        Ok(s) => ok(&format!(
+            "真实包通过 sha256 + minisign 并解包：{} 个文件，{}（含 {}）",
+            s.files,
+            human(s.bytes),
+            if s.dir.join("hexlite.exe").is_file() { "hexlite.exe" } else { "根目录 exe" }
+        )),
+        Err(e) => bad(&format!("真实包没通过：{}", first_line(&format!("{:#}", e)))),
+    }
+
+    let fails = FAILS.load(Ordering::Relaxed);
+    println!("\n失败 {} 项", fails);
+    if fails > 0 {
+        bail!("真实产物校验没过");
+    }
+    Ok(())
+}
+
+fn human(n: u64) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / 1024.0 / 1024.0)
+    } else if n >= 1024 {
+        format!("{:.0} KB", n as f64 / 1024.0)
+    } else {
+        format!("{} B", n)
+    }
+}
+
 fn expect_err(what: &str, r: Result<update::Staged>, wants: &[&str]) {
     match r {
         Ok(_) => bad(&format!("{}：本该失败却成功了", what)),
@@ -212,26 +290,30 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{:02x}", x)).collect()
 }
 
-fn manifest(version: &str, url: &str, size: u64, sha256: Option<&str>, signature: Option<&str>) -> String {
-    let mut platform = serde_json::json!({ "url": url, "size": size });
-    if let Some(s) = sha256 {
-        platform["sha256"] = serde_json::json!(s);
+fn manifest(version: &str, url: &str, size: u64, sha256: Option<&str>, signature: Option<&str>) -> update::Manifest {
+    let mut platforms = HashMap::new();
+    platforms.insert(
+        update::platform_key().to_string(),
+        update::Platform {
+            url: url.to_string(),
+            size,
+            sha256: sha256.map(str::to_string),
+            signature: signature.map(str::to_string),
+            signature_url: None,
+        },
+    );
+    update::Manifest {
+        version: version.to_string(),
+        notes: "自测版：修了三个 bug，加了两个功能".into(),
+        pub_date: Some("2026-12-03T10:00:00Z".into()),
+        platforms,
     }
-    if let Some(sig) = signature {
-        platform["signature"] = serde_json::json!(sig);
-    }
-    serde_json::json!({
-        "version": version,
-        "notes": "自测版：修了三个 bug，加了两个功能",
-        "pub_date": "2026-12-03T10:00:00Z",
-        "platforms": { update::platform_key(): platform }
-    })
-    .to_string()
 }
 
-fn put(path: &str, body: &str) {
+fn put(path: &str, m: &update::Manifest) {
     if let Some(r) = ROUTES.get() {
-        r.lock().unwrap().insert(path.to_string(), body.as_bytes().to_vec());
+        let body = serde_json::to_vec(m).expect("清单序列化");
+        r.lock().unwrap().insert(path.to_string(), body);
     }
 }
 

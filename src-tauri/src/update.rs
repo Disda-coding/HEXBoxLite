@@ -125,6 +125,10 @@ pub fn snapshot() -> Snapshot {
 
 fn mutate<F: FnOnce(&mut Snapshot)>(f: F) -> Snapshot {
     let mut g = STATE.lock().unwrap();
+    // current 是编译期常量，任何一次读取都该带上，免得界面显示 "v"
+    if g.current.is_empty() {
+        g.current = current().to_string();
+    }
     f(&mut g);
     g.clone()
 }
@@ -418,7 +422,22 @@ pub fn stage(manifest: &Manifest, pk_text: &str, mut progress: impl FnMut(u64, u
     }
     fs::create_dir_all(&work)?;
 
-    let zip_path = work.join("payload.zip");
+    // 用发布包本来的文件名落盘：minisign 的 trusted comment 里会写 `file:xxx`，
+    // 存成 payload.zip 这种临时名会跟签名里的名字对不上（真发版时必然踩到）。
+    let asset = url
+        .split('?')
+        .next()
+        .unwrap_or(&url)
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let asset = if asset.is_empty() || asset.contains(['\\', ':', '*', '?', '"', '<', '>', '|']) {
+        "payload.zip".to_string()
+    } else {
+        asset
+    };
+    let zip_path = work.join(&asset);
     let (got, digest) = download(&url, &zip_path, entry.size, &mut progress)?;
 
     if entry.size > 0 && got != entry.size {
@@ -448,12 +467,17 @@ pub fn stage(manifest: &Manifest, pk_text: &str, mut progress: impl FnMut(u64, u
     fs::create_dir_all(&staging)?;
     let files = extract_zip(&zip_path, &staging)?;
 
-    let exe_name = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_os_string()))
-        .unwrap_or_else(|| "hexlite.exe".into());
-    if !staging.join(&exe_name).is_file() {
-        bail!("包里没有 {}，不像 HexLite 的发布包", exe_name.to_string_lossy());
+    // 只要求根目录有个 exe：绿包就是「exe + 一堆资源」，名字可能被改过（自测里就跑的是
+    // update_selftest.exe），所以不强绑 hexlite.exe
+    let has_exe = fs::read_dir(&staging)
+        .with_context(|| format!("读解包目录失败: {}", staging.display()))?
+        .flatten()
+        .any(|e| {
+            let p = e.path();
+            p.is_file() && p.extension().map(|s| s.to_string_lossy().eq_ignore_ascii_case("exe")).unwrap_or(false)
+        });
+    if !has_exe {
+        bail!("包里根目录没有 .exe，不像 HexLite 的发布包");
     }
 
     mutate(|s| {

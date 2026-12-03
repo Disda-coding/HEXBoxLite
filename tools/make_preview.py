@@ -201,7 +201,9 @@ def main() -> int:
                          "overlay_offset_y": 24, "overlay_scale": 1.0,
                          "match_cutoff": 78,
                          "confirm_min_confidence": 0.62, "confirm_min_frames": 2,
-                         "capture_backend": "auto"},
+                         "capture_backend": "auto",
+                         "update_url": "https://github.com/Disda-coding/HEXBoxLite/releases/latest/download/latest.json",
+                         "update_auto_check": True},
             "catalog": {"patch": cat["meta"]["patch"], "generated_at": cat["meta"].get("generated_at"),
                         "augments": len(cat["augments"]), "champions": len(cat["champions"]),
                         "hex_scored": sum(1 for a in cat["augments"] if a.get("hex_score") is not None)},
@@ -209,6 +211,15 @@ def main() -> int:
             "capture": {"mode": "auto", "last": "GDI", "wgc_available": True, "wgc_active": False,
                         "gdi_ok": 128, "gdi_blank": 0, "wgc_ok": 0, "wgc_fail": 0,
                         "wgc_error": None, "wgc_ms": 0.0},
+            "update": {
+                "current": "0.1.0", "phase": "available", "version": "0.1.1",
+                "notes": "· 修：独显笔记本上 GDI 偶发纯黑帧\n· 新：更新前自动备份 exe，失败能回滚\n· 调：确认门槛默认 62%",
+                "published": "2026-12-03T10:00:00Z", "size": 18_234_567, "got": 0, "pct": 0.0,
+                "url": "https://github.com/Disda-coding/HEXBoxLite/releases/latest/download/latest.json",
+                "package": "https://github.com/Disda-coding/HEXBoxLite/releases/download/v0.1.1/HexLite_0.1.1_x64.zip",
+                "error": "", "checked_at": "12-03 22:41", "pubkey_id": "562F06C6929488E5",
+                "install_dir": "F:\\HexLite", "staged": False,
+            },
         },
     }
 
@@ -260,6 +271,8 @@ MOCK_JS = """
           install_dir: 'C:/Users/…/HexBox',
         });
         if (cmd === 'hexbox_refresh') throw new Error('预览模式不联网');
+        if (cmd === 'update_check') { st.update.checked_at = '刚才'; return wait(st.update); }
+        if (cmd === 'update_install') throw new Error('预览模式不安装（会换掉正在跑的文件）');
         if (cmd === 'set_hero') { st.settings.manual_hero_id = args.id; return wait(null); }
         return wait(null);
       },

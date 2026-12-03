@@ -360,6 +360,147 @@
     if (!settingsApplied) applySettings(state.settings);
   }
 
+  /* ---------- 自动更新 ---------- */
+  let updBusy = false;
+  let updArmTimer = null;
+
+  function fmtBytes(n) {
+    n = Number(n || 0);
+    if (!n) return '—';
+    if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+    return n + ' B';
+  }
+
+  function shortName(u) {
+    if (!u) return '—';
+    const s = String(u).split('?')[0];
+    return s.split('/').filter(Boolean).pop() || s;
+  }
+
+  function renderUpdate(u) {
+    if (!u) return;
+    $('updCur').textContent = 'v' + (u.current || '0.0.0');
+    $('updKey').textContent = u.pubkey_id || '—';
+    $('updChecked').textContent = u.checked_at || '—';
+    $('updDir').textContent = u.install_dir || '—';
+    $('updDir').title = u.install_dir || '';
+    $('updPkg').textContent = u.package ? shortName(u.package) : shortName(u.url);
+    $('updPkg').title = u.package || u.url || '';
+
+    const word = $('updWord');
+    const sub = $('updSub');
+    const fill = $('updFill');
+    const bar = $('updBarWrap');
+    const btn = $('btnUpdInstall');
+    if (!word) return;
+
+    let w = '还没查过';
+    let s = '点「查一下」看有没有新版本；包会先验 minisign 签名再装。';
+    let hot = false;
+    let fine = false;
+    let pct = 0;
+    let canInstall = false;
+    let busy = false;
+
+    switch (u.phase) {
+      case 'checking':
+        w = '正在问…';
+        s = shortName(u.url);
+        busy = true;
+        break;
+      case 'latest':
+        w = '已是最新';
+        s = `远端 v${u.version}，跟本机一样。`;
+        fine = true;
+        pct = 100;
+        break;
+      case 'available':
+        w = `有新版本 v${u.version}`;
+        s = `${fmtBytes(u.size)} · 下载后先验签名，验不过不装`;
+        hot = true;
+        canInstall = true;
+        break;
+      case 'downloading':
+        w = `正在下载 ${Math.round(u.pct || 0)}%`;
+        s = `${fmtBytes(u.got)} / ${fmtBytes(u.size)}`;
+        pct = u.pct || 0;
+        busy = true;
+        break;
+      case 'ready':
+        w = '包已下载并验签';
+        s = '点「重启并安装」，程序会自己换文件再起来。';
+        fine = true;
+        canInstall = true;
+        pct = 100;
+        break;
+      case 'failed':
+        w = '没查成';
+        s = u.error || '看看网络，或者更新源地址填对没。';
+        hot = true;
+        break;
+      default:
+        if (u.version) s = `远端 v${u.version}`;
+    }
+
+    word.textContent = w;
+    word.classList.toggle('hot', hot);
+    word.classList.toggle('ok', fine && !hot);
+    sub.textContent = s;
+    if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    if (bar) bar.classList.toggle('doing', busy);
+    btn.disabled = !canInstall || busy;
+    if (!canInstall) {
+      btn.classList.remove('armed');
+      $('updInstallLbl').textContent = '下载并安装';
+    }
+    $('updNotes').textContent = (u.notes || '').trim();
+    $('btnUpdCheck').disabled = busy || updBusy;
+  }
+
+  $('btnUpdCheck').onclick = async () => {
+    if (updBusy) return;
+    updBusy = true;
+    $('btnUpdCheck').disabled = true;
+    $('updWord').textContent = '正在问…';
+    $('updSub').textContent = '读清单 ' + shortName(($('inUpdUrl') && $('inUpdUrl').value) || '');
+    try {
+      await T.core.invoke('update_check');
+    } catch (e) {
+      /* 具体原因由 get_state 的 update.error 呈现，这里不重复弹 */
+    } finally {
+      updBusy = false;
+      await refreshState();
+    }
+  };
+
+  /* 换文件会重启程序，所以要点两下：第一下上膛，第二下才动手 */
+  $('btnUpdInstall').onclick = async () => {
+    const btn = $('btnUpdInstall');
+    if (!btn.classList.contains('armed')) {
+      btn.classList.add('armed');
+      $('updInstallLbl').textContent = '再点一次：现在装并重启';
+      clearTimeout(updArmTimer);
+      updArmTimer = setTimeout(() => {
+        btn.classList.remove('armed');
+        $('updInstallLbl').textContent = '下载并安装';
+      }, 5000);
+      return;
+    }
+    clearTimeout(updArmTimer);
+    btn.disabled = true;
+    $('updInstallLbl').textContent = '正在装…';
+    try {
+      await T.core.invoke('update_install');
+    } catch (e) {
+      $('updWord').textContent = '装不上';
+      $('updSub').textContent = String(e);
+      btn.disabled = false;
+      btn.classList.remove('armed');
+      $('updInstallLbl').textContent = '重试安装';
+    }
+  };
+
   function applySettings(s) {
     settingsApplied = true;
     const want = `${s.game_width}x${s.game_height}`;
@@ -1002,6 +1143,8 @@
         confirm_min_confidence: Number($('inConfirm').value || 62) / 100,
         confirm_min_frames: Number($('inFrames').value || 2),
         capture_backend: $('selCapture') ? $('selCapture').value : 'auto',
+        update_url: $('inUpdUrl') ? $('inUpdUrl').value.trim() : '',
+        update_auto_check: $('inUpdAuto') ? $('inUpdAuto').checked : true,
         lcu_enabled: $('inLcu').checked,
         use_detector: $('inDetector').checked,
         overlay_offset_y: Number($('inOffset').value || 24),

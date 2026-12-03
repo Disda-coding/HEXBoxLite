@@ -37,10 +37,13 @@ HexLite/
 │  ├─ src/recommender.rs  评分公式与标签
 │  ├─ src/lcu.rs          英雄联盟客户端 LCU 只读接口
 │  ├─ src/pipeline.rs     轮询状态机 + 叠加层控制
+│  ├─ src/update.rs       自动更新（查清单/下载/验签/解包/换文件）
+│  ├─ src/minisign.rs     minisign 格式的 Ed25519 验签
 │  ├─ src/selftest.rs     离线渲染→OCR→匹配自检
 │  └─ src/lib.rs          装配 / 命令 / 热键
 ├─ ui/                  控制台与叠加层页面（纯 HTML/JS，无需 Node）
 ├─ models/              PP-OCRv5_mobile_rec.onnx + 字典（18383 行）
+├─ src-tauri/keys/updater.pub   更新验签公钥（私钥在 .keys/，不进仓库）
 ├─ src-tauri/resources/onnxruntime.dll
 └─ build.ps1            一键构建并整理到 dist/HexLite
 ```
@@ -52,6 +55,7 @@ HexLite/
 ```powershell
 cd HexLite
 .\build.ps1          # 等价于 cargo build --release + 复制 models/dll 到 dist\HexLite
+.\build.ps1 -Release # 再压成 zip、签名、生成 latest.json（见「自动更新」）
 ```
 
 ## 使用
@@ -216,6 +220,46 @@ OCR 之后还要过**多帧确认**（对标竞品 `average_confidence` + `CATAL
 - 叠加层不出现：先看 `%LOCALAPPDATA%\HexLite\hexlite.log`，日志会记录 `未通过三选一判定` 时三个框的 mean/std/gold、`识别完成 … 命中 n/3`、`叠加层显示 …`、`[ui] render n 项`，能直接判断是坐标偏了、画面判定没过，还是 OCR 认错。
 - 坐标整体偏了：用「识别框微调」平移，或用 `--capture` 看 `debug\` 里存下来的裁剪图是否框住了符文名。
 - 测试/调试前先 `Stop-Process -Name hexlite -Force`，同名实例会被单实例互斥体拦住（`Local\HexLite_SingleInstance_v1`），残留进程会画出旧的叠加层。
+
+## 自动更新
+客户端只认一份清单（默认指 GitHub Release 的固定别名，可在控制台「更新源」改成自建地址）：
+
+```text
+GET latest.json  →  版本比当前新？
+  → 下载 zip（存成 URL 里的原文件名）
+  → sha256 对得上？
+  → minisign 验签（公钥内嵌在二进制里，key id 必须一致）
+  → 解包到 %LOCALAPPDATA%\HexLite\update\<版本>\staging
+  → 写 apply-<版本>-<pid>.cmd，本进程退出，脚本覆盖文件后把程序拉起来
+```
+
+- 验签在**解包之前**：验不过，一个文件都不会落地。
+- 覆盖用 `robocopy /E /IS`：不删包里没有的文件，用户自己的东西不动；覆盖前备份 exe，失败回滚。
+- 下次启动会比对 `pending.json` 里的版本，日志里直接写「更新完成 vX」或「更新没生效」。
+
+发版（首次先建密钥，私钥别提交）：
+
+```powershell
+cd src-tauri
+cargo run --example minisign_tool -- keygen --out ..\.keys   # 生成 .keys/updater.key + .pub
+# 把 .pub 内容贴到 src-tauri\keys\updater.pub，再重新 build
+cd ..
+.\build.ps1 -Release            # 出 dist\HexLite_<版本>_x64.zip + .minisig + latest.json
+.\build.ps1 -Release -Publish   # 顺手 gh release create（latest.json 一起传）
+```
+
+自测整条链路（本地起 HTTP 服务，不联网）：
+
+```powershell
+cd src-tauri
+cargo run --example update_selftest   # 8 项：正常/篡改/错钥/无签名/同版本/换文件
+```
+
+打完包想验真货（用内嵌公钥验 `dist\` 里那份 zip 和清单）：
+
+```powershell
+cargo run --example update_selftest -- --dir ..\dist
+```
 
 ## 合规
 仅做屏幕截图识别与 Riot 官方开放的 LCU 只读接口（lockfile 鉴权读 `/lol-gameflow/v1/session`）；不注入进程、不读写游戏内存、不模拟点击、不修改游戏文件。
