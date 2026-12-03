@@ -246,6 +246,7 @@ pub fn run() -> Result<()> {
             apply_rect_offset,
             reset_rects,
             ui_debug,
+            gear_fit,
             get_picker_state,
             picker_preview,
             relaunch_as_admin,
@@ -278,6 +279,12 @@ fn shortcut_handler(app: &tauri::AppHandle, shortcut: &tauri_plugin_global_short
 #[tauri::command]
 fn ui_debug(state: tauri::State<'_, Shared>, msg: String) {
     state.log(format!("[ui] {}", msg));
+}
+
+/// 出装窗按内容实测高度自适配（页面在布局完成后调用）
+#[tauri::command]
+fn gear_fit(app: tauri::AppHandle, h: f64) {
+    pipeline::gear_fit(&app, h);
 }
 
 #[tauri::command]

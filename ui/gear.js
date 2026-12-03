@@ -36,6 +36,7 @@
       dlEl.textContent = '';
       metaEl.textContent = '';
       itsEl.innerHTML = '<div id="empty">这个英雄还没有五件套数据</div>';
+      requestAnimationFrame(fitToContent);
       return;
     }
 
@@ -50,15 +51,33 @@
     }
     metaEl.textContent = `${pct1(o.pr)} · ${games(o.games)}`;
 
-    // Data Dragon 的版本号是 patch + .1（16.23 → 16.23.1）
+    // 图标优先用随包内置的 PNG（游戏里访问 ddragon 常常超时，一失败就只剩文字），
+    // 内置没有的（新装备/新版本）再回退到 ddragon，最后才隐藏。
     const ver = (d.patch || '16.23') + '.1';
     const names = o.names || [];
     itsEl.innerHTML = o.ids
       .map((id, i) => {
-        const url = `https://ddragon.leagueoflegends.com/cdn/${ver}/img/item/${id}.png`;
-        return `<div class="it"><img src="${url}" alt="" onerror="this.style.visibility='hidden'"><span title="${esc(names[i] || '')}">${esc(names[i] || '')}</span></div>`;
+        const local = `icons/items/${id}.png`;
+        const remote = `https://ddragon.leagueoflegends.com/cdn/${ver}/img/item/${id}.png`;
+        const fb = `if(this.dataset.fb){this.src=this.dataset.fb;this.dataset.fb=''}else{this.style.visibility='hidden'}`;
+        return `<div class="it"><img src="${local}" data-fb="${remote}" alt="" onerror="${fb}"><span title="${esc(names[i] || '')}">${esc(names[i] || '')}</span></div>`;
       })
       .join('');
+    requestAnimationFrame(fitToContent);
+  }
+
+  // 按内容实测高度回报窗口：字体/DPI 不同也不会把中文名或下内边距切掉
+  function fitToContent() {
+    if (!T || !T.core || !T.core.invoke) return;
+    const box = document.getElementById('box');
+    const its = document.getElementById('its');
+    if (!box || !its || !its.offsetHeight) return;
+    const br = box.getBoundingClientRect();
+    const ir = its.getBoundingClientRect();
+    const pb = parseFloat(getComputedStyle(box).paddingBottom) || 9;
+    // +1 兜住亚像素取整，避免最后一行字被裁一条边
+    const need = Math.ceil(ir.bottom - br.top + pb) + 1;
+    try { T.core.invoke('gear_fit', { h: need }); } catch (e) {}
   }
 
   function clear() {
@@ -71,9 +90,13 @@
     if (!T || !T.core || !T.core.invoke) return;
     const box = document.getElementById('box');
     const its = document.getElementById('its');
+    // need：内容自然高度（图标区底边到面板顶 + 下内边距），用来定窗口高度
+    const br = box.getBoundingClientRect();
+    const ir = its.getBoundingClientRect();
+    const need = Math.ceil(ir.bottom - br.top) + 9;
     const msg = `gear-geom[${tag}] inner=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`
       + ` box=${box.offsetWidth}x${box.offsetHeight} scrollH=${box.scrollHeight}`
-      + ` its=${its.offsetWidth}x${its.offsetHeight} line=${its.scrollWidth}`;
+      + ` its=${its.offsetWidth}x${its.offsetHeight} line=${its.scrollWidth} need=${need}`;
     try { T.core.invoke('ui_debug', { msg }); } catch (e) {}
   }
   logGeom('load');

@@ -44,6 +44,8 @@ pub struct Engine {
     pub weak_count: u8,
     /// 左上角出装窗：上一次的几何与内容签名、上次同步时间
     pub gear_geom: Option<(i32, i32, u32, u32)>,
+    /// 出装窗高度（CSS px）：由页面实测内容上报，字体/DPI 不同也不会切字
+    pub gear_h_css: f64,
     pub gear_sig: Option<u64>,
     pub last_gear_sync: Option<Instant>,
     /// 多帧置信度累计 + 目录确认门槛（对标 HexBox 边车协议）
@@ -87,6 +89,7 @@ impl Default for Engine {
             items_pending: None,
             weak_count: 0,
             gear_geom: None,
+            gear_h_css: GEAR_H_CSS,
             gear_sig: None,
             last_gear_sync: None,
             tracker: crate::stability::Tracker::new(),
@@ -123,8 +126,9 @@ fn overlay(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
 /// 窗口按这个尺寸开，不再乘 game_scale —— 以前窗口放大到 300+ 而 CSS 内容不变，
 /// 右侧就空出一大片深色，既浪费又挡视野。
 const GEAR_W_CSS: f64 = 237.0;
-/// 内容实测约 123：上内边距 7 + 标题 27 + 数据行 31 + 图标区 50 + 下内边距 8
-const GEAR_H_CSS: f64 = 128.0;
+/// 出装窗初始高度（CSS px）。真正的值由页面实测后经 gear_fit 回报——
+/// 名字一行时约 121，两行时 132；这里取较大的那个，先渲染不会切字，随后自动收紧。
+const GEAR_H_CSS: f64 = 132.0;
 
 /// 右上角出装窗：独立小窗，贴游戏客户区右上角，和对齐三卡的叠加层互不影响
 pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -174,7 +178,13 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
     // 窗口再乘 game_scale 只会让右侧多出一条空白。
     let dpr = win.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
     let w = (GEAR_W_CSS * dpr).round() as u32;
-    let h = (GEAR_H_CSS * dpr).round() as u32;
+    // 高度取页面实测上报值（gear_fit），保证中文名与下内边距都不被裁切
+    let h_css = {
+        let st = app.state::<Shared>();
+        let e = st.engine.lock().unwrap();
+        e.gear_h_css
+    };
+    let h = (h_css * dpr).round() as u32;
     let x = ox + game_w - w as i32 - (6.0 * s).round() as i32;
     // 贴着游戏右上角 FPS / 延迟那一行的下面
     let y = oy + (60.0 * s).round() as i32;
@@ -199,6 +209,28 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
         e.gear_geom = Some(geom);
     }
     Ok(())
+}
+
+/// 出装窗内容实测高度回报：窗口高度跟内容走。
+/// 固定像素高度在不同字体/DPI 下会把中文名或下内边距切掉，这里以页面实测为准。
+pub fn gear_fit(app: &tauri::AppHandle, h_css: f64) {
+    let Some(win) = gear_win(app) else { return };
+    let h_css = h_css.clamp(80.0, 260.0);
+    let dpr = win.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
+    let h = (h_css * dpr).round() as u32;
+    {
+        let st = app.state::<Shared>();
+        let mut e = st.engine.lock().unwrap();
+        if (e.gear_h_css - h_css).abs() < 0.5 {
+            return;
+        }
+        e.gear_h_css = h_css;
+        if let Some(g) = e.gear_geom {
+            e.gear_geom = Some((g.0, g.1, g.2, h));
+        }
+    }
+    let w = (GEAR_W_CSS * dpr).round() as u32;
+    let _ = win.set_size(tauri::PhysicalSize::new(w, h));
 }
 
 /// 组装当前英雄的出装并推给左上角窗口（内容没变就不重复推）
