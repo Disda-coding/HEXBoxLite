@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "主控制台与叠加层共用的权限",
-  "windows": ["main", "overlay"],
+  "windows": ["main", "overlay", "gear"],
   "permissions": [
     "core:default",
     "core:window:allow-set-position",

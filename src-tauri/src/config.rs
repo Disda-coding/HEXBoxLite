@@ -19,7 +19,7 @@ pub struct Settings {
     pub match_cutoff: f64,
     /// 是否启用 LCU 自动识别当前英雄
     pub lcu_enabled: bool,
-    /// 手动指定英雄 id（优先于 LCU）
+    /// 手动指定英雄 id：自动识别（live/LCU）拿不到时兜底；控制台账本仍可手选优先浏览
     pub manual_hero_id: Option<u64>,
     /// 叠加层位置偏移（像素）
     pub overlay_offset_y: i32,

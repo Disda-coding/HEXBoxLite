@@ -18,53 +18,50 @@
     user-select:none;cursor:none;
   }
   #box{
-    display:none;width:100%;
-    padding:7px 10px 8px;
-    background:rgba(11,9,7,.87);
+    display:block;width:100%;height:100%;
+    padding:7px 9px 8px;
+    background:rgba(11,9,7,.9);
     border-right:3px solid var(--mustard);
     color:var(--paper);
   }
-  #box.on{display:block;}
   #who{
-    display:flex;align-items:baseline;gap:7px;
-    padding-bottom:5px;margin-bottom:4px;
+    display:flex;align-items:baseline;gap:6px;
+    padding-bottom:2px;margin-bottom:3px;
     border-bottom:1px solid rgba(239,230,210,.22);
   }
-  #who b{font-size:14px;font-weight:800;letter-spacing:.04em;}
-  #who i{font-style:normal;font-size:10.5px;color:#f0c14b;font-weight:800;font-family:"Bahnschrift",monospace;}
-  #who em{font-style:normal;font-size:8.5px;color:rgba(239,230,210,.42);margin-left:auto;letter-spacing:.12em;}
-  #cap{
-    font-size:8.5px;letter-spacing:.14em;color:rgba(239,230,210,.5);
-    margin:2px 0 3px;
+  #who b{font-size:15.5px;font-weight:800;letter-spacing:.03em;}
+  #who i{font-style:normal;font-size:11.5px;color:#f0c14b;font-weight:800;font-family:"Bahnschrift",monospace;}
+  #who em{font-style:normal;font-size:8.5px;color:rgba(239,230,210,.35);margin-left:auto;letter-spacing:.12em;}
+  #line{
+    display:flex;align-items:baseline;gap:6px;
+    font-family:"Bahnschrift",monospace;
+    margin-bottom:5px;
   }
-  .od{
-    width:100%;overflow:hidden;
-    padding:3px 0 4px;
-    border-bottom:1px dotted rgba(239,230,210,.16);
+  #gWr2{font-size:19px;font-weight:800;}
+  #gDl{font-size:12px;font-weight:800;}
+  #gDl.up{color:var(--up);}
+  #gDl.dn{color:var(--down);}
+  #gMeta{margin-left:auto;font-size:9px;color:rgba(239,230,210,.5);}
+  #its{display:flex;gap:4px;}
+  .it{width:40px;flex:none;text-align:center;}
+  .it img{
+    width:38px;height:38px;display:block;margin:0 auto 2px;
+    border:1px solid rgba(189,138,21,.55);background:rgba(0,0,0,.35);
   }
-  .od:last-child{border-bottom:none;}
-  .od .top{display:flex;width:100%;align-items:baseline;gap:4px;font-family:"Bahnschrift",monospace;overflow:hidden;}
-  .od .rk{flex:none;font-size:9px;color:rgba(239,230,210,.38);font-weight:800;}
-  .od .wr{flex:none;font-size:12.5px;font-weight:800;}
-  .od .wr.up{color:var(--up);}
-  .od .wr.dn{color:var(--down);}
-  .od .dl{flex:none;font-size:9.5px;font-weight:800;}
-  .od .dl.up{color:var(--up);}
-  .od .dl.dn{color:var(--down);}
-  .od .meta{margin-left:auto;flex:none;font-size:8.5px;white-space:nowrap;color:rgba(239,230,210,.5);}
-  .od .its{
-    margin-top:2px;width:100%;font-size:9.5px;line-height:1.45;color:rgba(239,230,210,.88);
+  .it span{
+    display:block;font-size:9px;line-height:1.15;
+    color:rgba(239,230,210,.85);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
-  #empty{display:none;font-size:10px;color:rgba(239,230,210,.55);padding:2px 0;}
+  #its .it:first-child img{border-color:var(--mustard);}
+  #empty{font-size:11px;color:rgba(239,230,210,.55);padding:4px 0;}
 </style>
 </head>
 <body>
 <div id="box">
   <div id="who"><b id="gName">—</b><i id="gWr"></i><em>HEXLITE</em></div>
-  <div id="cap">出装 · 五件套按胜率</div>
-  <div id="list"></div>
-  <div id="empty">这个英雄还没有五件套数据</div>
+  <div id="line"><span id="gWr2">—</span><span id="gDl"></span><span id="gMeta"></span></div>
+  <div id="its"><div id="empty">正在读取出装…</div></div>
 </div>
 <script src="gear.js"></script>
 </body>

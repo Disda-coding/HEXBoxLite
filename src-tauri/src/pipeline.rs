@@ -87,7 +87,7 @@ pub fn create_overlay(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("HexLite Overlay")
-        .inner_size(1200.0, 130.0)
+        .inner_size(1200.0, 240.0)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -109,7 +109,7 @@ pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     let win = WebviewWindowBuilder::new(app, "gear", WebviewUrl::App("gear.html".into()))
         .title("HexLite Gear")
-        .inner_size(420.0, 250.0)
+        .inner_size(280.0, 120.0)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -124,6 +124,13 @@ pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 fn gear_win(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("gear")
+}
+
+/// 当前英雄的唯一解析口径：自动识别（live 接口 → LCU）优先，手选只作兜底。
+/// 出装窗与海克斯推荐历史上各写了一遍且优先级相反，导致残余的 manual_hero_id
+/// 会把推荐带到别的英雄身上；两条链路必须共用这里的结果。
+pub fn resolve_hero(s: &Settings, e: &Engine) -> Option<u64> {
+    e.detected_hero.as_ref().map(|h| h.0).or(s.manual_hero_id)
 }
 
 fn hide_gear(app: &tauri::AppHandle) {
@@ -141,10 +148,11 @@ fn hide_gear(app: &tauri::AppHandle) {
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
-    let w = (420.0 * s).round() as u32;
-    let h = (250.0 * s).round() as u32;
-    let x = ox + game_w - w as i32 - (16.0 * s).round() as i32;
-    let y = oy + (96.0 * s).round() as i32;
+    let w = (280.0 * s).round() as u32;
+    let h = (120.0 * s).round() as u32;
+    let x = ox + game_w - w as i32 - (6.0 * s).round() as i32;
+    // 贴着游戏右上角 FPS / 延迟那一行的下面
+    let y = oy + (60.0 * s).round() as i32;
     let geom = (x, y, w, h);
     {
         let state = app.state::<Shared>();
@@ -169,9 +177,9 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
 }
 
 /// 组装当前英雄的出装并推给左上角窗口（内容没变就不重复推）
-fn push_gear(app: &tauri::AppHandle, hero: u64) {
+fn push_gear(app: &tauri::AppHandle, hero: u64) -> bool {
     let state = app.state::<Shared>();
-    let Some(cat) = state.catalog.lock().unwrap().clone() else { return };
+    let Some(cat) = state.catalog.lock().unwrap().clone() else { return false };
 
     let (resg, mut hex) = cat.top_items(hero, 6);
     if hex.is_empty() {
@@ -183,7 +191,8 @@ fn push_gear(app: &tauri::AppHandle, hero: u64) {
         }
     }
     let order = cat.best_order(hero);
-    let orders = cat.top_orders(hero, 4);
+    // 只留胜率最高的一套：面板要小，别挡视野
+    let orders = cat.top_orders(hero, 1);
     let (cname, cwr, ctier) = cat
         .champ_by_id
         .get(&hero)
@@ -212,7 +221,7 @@ fn push_gear(app: &tauri::AppHandle, hero: u64) {
     {
         let mut e = state.engine.lock().unwrap();
         if e.gear_sig == Some(sig) {
-            return;
+            return false;
         }
         e.gear_sig = Some(sig);
     }
@@ -224,16 +233,18 @@ fn push_gear(app: &tauri::AppHandle, hero: u64) {
         })
     };
     let route = |(names, o): (Vec<String>, crate::catalog::ItemOrder)| {
-        serde_json::json!({ "names": names, "wr": o.wr, "games": o.games, "pr": o.pr })
+        serde_json::json!({ "names": names, "ids": o.items, "wr": o.wr, "games": o.games, "pr": o.pr })
     };
     let payload = serde_json::json!({
         "hero": { "id": hero, "name": cname, "wr": cwr, "tier": ctier },
+        "patch": cat.meta.patch,
         "resg": resg.iter().map(item).collect::<Vec<_>>(),
         "hex": hex.iter().take(5).map(item).collect::<Vec<_>>(),
         "order": order.map(route),
         "orders": orders.into_iter().map(route).collect::<Vec<_>>(),
     });
     let _ = app.emit_to("gear", "gear-update", payload);
+    true
 }
 
 /// 每 500ms：真的在对局里知道英雄就把出装推到右上角，否则收起（桌面上绝不显示）
@@ -256,17 +267,27 @@ pub fn sync_gear(app: &tauri::AppHandle) {
     }
     let (hero, source, phase) = {
         let e = state.engine.lock().unwrap();
-        (e.detected_hero.as_ref().map(|h| h.0), e.hero_source.clone(), e.phase.clone())
+        (resolve_hero(&s, &e), e.hero_source.clone(), e.phase.clone())
     };
-    // 只认「真在对局里」：实时接口命中，或 LCU 明确说在 GameInProgress。
-    // 手选英雄只影响控制台，不在桌面上浮窗（游戏没开时贴上去很烦）。
-    let in_game = source == "live" || (source == "lcu" && phase == "GameInProgress");
+    // 只认「真在对局里」：
+    //  1) 实时接口命中英雄；
+    //  2) LCU 阶段处于 progress（国服可能报 InProgress 而不是 GameInProgress）；
+    //  3) 兜底：手选过英雄 + 游戏窗口此刻正前台（游戏没开/切到桌面时 game_active() 为假，
+    //     所以不会像之前那样糊在桌面上）。
+    let phase_l = phase.to_lowercase();
+    let in_game = source == "live"
+        || (source == "lcu" && phase_l.contains("progress"))
+        || (capture::game_active() && (hero.is_some() || s.manual_hero_id.is_some()));
     let Some(h) = hero.filter(|_| in_game) else {
         hide_gear(app);
         return;
     };
     ensure_hero_items(app, h);
-    push_gear(app, h);
+    if push_gear(app, h) {
+        log::info!("出装窗已更新: 英雄 #{}（来源 {} 阶段 {:?}）", h, source, phase);
+    }
+    // 先让 WebView 把内容画出来再显示窗口，否则会先闪一下纯黑底
+    std::thread::sleep(Duration::from_millis(120));
     // 右上角定位需要游戏客户区宽度；拿不到游戏窗口（全屏切换的瞬间）就先用设置里的分辨率
     let (ox, oy, gw, gs) = match capture::game_client_rect() {
         Some((x, y, w, h)) if (w as f64 / h as f64 - 16.0 / 9.0).abs() < 0.05 => {
@@ -451,9 +472,10 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
     }
     // 检测器能跑但没找到合规的三卡布局：说明当前不是三选一界面，别再拿固定坐标瞎截。
-    // 例外：连续 10 秒都没命中时兜底试一次固定坐标，避免检测器在某分辨率下彻底失灵。
-    let miss_now = state.engine.lock().unwrap().miss_count;
-    if crops.is_empty() && (!detector_ran || miss_now >= 40) {
+    // 实机教训：按「连续 N 帧 miss 就兜底固定坐标」会在战斗画面里反复截出垃圾文字，
+    // 还会把错误内容当三选一显示出来，所以只在检测器完全跑不起来时才用固定坐标。
+    let _ = state.engine.lock().unwrap().miss_count;
+    if crops.is_empty() && !detector_ran {
         let rects = s.augment_rects();
         for r in &rects {
             match capture::capture_rect(ax + r.x, ay + r.y, r.width, r.height) {
@@ -482,7 +504,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             }
         }
         let mut e = state.engine.lock().unwrap();
-        if e.miss_count == 1 || e.miss_count % 40 == 0 {
+        if e.miss_count == 1 {
             let detail: Vec<String> = crops
                 .iter()
                 .enumerate()
@@ -490,7 +512,8 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                 .collect();
             log::info!("未通过三选一判定（连续 {} 次）: {}", e.miss_count, detail.join(" | "));
         }
-        if e.miss_count >= 8 {
+        // 三卡消失后 3 帧（约 0.75s）就收起叠加层，选完符文不该继续挂在屏幕上看
+        if e.miss_count >= 3 {
             let was_hero = e.hero_mode;
             if e.in_round {
                 e.in_round = false;
@@ -601,12 +624,20 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
 
     let hero = {
         let e = state.engine.lock().unwrap();
-        s.manual_hero_id.or(e.detected_hero.as_ref().map(|h| h.0))
+        resolve_hero(s, &e)
     };
     if let Some(h) = hero {
         ensure_hero_items(app, h);
     }
     let mut e = state.engine.lock().unwrap();
+    // 便于核对：推荐用的英雄与出装窗同源，切换时留一条日志
+    if e.last_rec.as_ref().and_then(|r| r.hero_id) != hero {
+        log::info!(
+            "推荐英雄 #{}（来源 {}，手选仅兜底）",
+            hero.map(|h| h.to_string()).unwrap_or_else(|| "未识别".into()),
+            e.hero_source
+        );
+    }
     if !e.in_round {
         e.in_round = true;
         e.round += 1;
@@ -648,7 +679,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     state.engine.lock().unwrap().weak_count = 0;
 
     // 精确对齐：把三张卡的中心换算成窗口内的归一化位置（三卡不总是等距，flex 会偏）
-    let card_w = (322.0 * game_scale * s.overlay_scale).round();
+    let card_w = (360.0 * game_scale * s.overlay_scale).round();
     if let Some(cs) = centers.as_deref() {
         if cs.len() >= 3 {
             let (c0, c2) = (cs[0].0 as f64, cs[2].0 as f64);
@@ -709,6 +740,18 @@ fn payload_sig(slots: &[Option<usize>], round: u32, hero: Option<u64>, rec: &Rec
     h
 }
 
+/// 3 秒最多一条的排查日志（检测器每帧都在跑，不节流会把日志淹掉）
+fn diag3(msg: String) {
+    use std::sync::{Mutex, OnceLock};
+    static LAST: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    let m = LAST.get_or_init(|| Mutex::new(None));
+    let mut g = m.lock().unwrap();
+    if g.as_ref().map(|t| t.elapsed() >= Duration::from_secs(3)).unwrap_or(true) {
+        *g = Some(Instant::now());
+        log::info!("{}", msg);
+    }
+}
+
 /// 用卡牌检测器在整屏里找三张卡，返回（三个标题条的裁剪, 三个中心点的屏幕坐标）
 fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(i32, i32)>)>> {
     let Some(model) = crate::locator::default_model() else { return Ok(None) };
@@ -727,27 +770,65 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
         g.as_mut().unwrap().centers(&full)?
     };
     if centers.len() < 3 {
+        diag3(format!("检测器只找到 {} 个卡位（需要 3 个），图 {}×{}", centers.len(), rw, rh));
         return Ok(None);
     }
-    // 三张海克斯卡必须是「同一高度 + 等间距」；战斗画面里检测器也会吐三个热点，
-    // 不校验就会把整局游戏的随机区域拿去 OCR（CPU 空转且全是误识别）。
-    {
-        let xs: Vec<f32> = centers.iter().take(3).map(|c| c.0).collect();
-        let ys: Vec<f32> = centers.iter().take(3).map(|c| c.1).collect();
-        let (w, h) = (rw as f32, rh as f32);
-        let dy = ys.iter().cloned().fold(f32::MIN, f32::max) - ys.iter().cloned().fold(f32::MAX, f32::min);
-        let gap1 = xs[1] - xs[0];
-        let gap2 = xs[2] - xs[1];
-        let bad = dy > h * 0.03 || (gap1 - gap2).abs() > w * 0.05 || gap1 < w * 0.10 || gap1 > w * 0.35;
-        if bad {
-            log::debug!("检测器三点不构成三卡布局: dy={:.0} gap1={:.0} gap2={:.0}（图 {}×{}）", dy, gap1, gap2, rw, rh);
-            return Ok(None);
+    // 检测器吐点的顺序不保证是从左到右，直接拿来用会把符文名贴到隔壁那张卡上。
+    // 先按 y 聚类，取「点数最多那一行」当三卡所在行（不能用最上面的点当基准，
+    // 战斗画面里常有更靠上的噪点，会把真卡全筛掉），再按 x 从左到右排。
+    let mut by_y: Vec<(f32, f32)> = centers.iter().map(|c| (c.0, c.1)).collect();
+    by_y.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let tol = rh as f32 * 0.03;
+    let mut row: Vec<(f32, f32)> = vec![];
+    for probe in by_y.iter() {
+        let cluster: Vec<(f32, f32)> = by_y
+            .iter()
+            .filter(|c| (c.1 - probe.1).abs() <= tol)
+            .cloned()
+            .collect();
+        if cluster.len() > row.len() {
+            row = cluster;
         }
     }
+    row.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    if row.len() < 3 {
+        diag3(format!("同一行只有 {} 个卡位，图 {}×{}", row.len(), rw, rh));
+        return Ok(None);
+    }
+    // 从候选点里挑「等距三连」：检测器偶尔会多吐一两个噪点，直接取前三个会被带偏，
+    // 表现为「间距 320 / 1280」这种明显不成立的三点。这里穷举三连，取间距最均匀的一组。
+    let w = rw as f32;
+    let mut triple: Option<[(f32, f32); 3]> = None;
+    let mut best_err = f32::MAX;
+    for i in 0..row.len() {
+        for j in (i + 1)..row.len() {
+            for k in (j + 1)..row.len() {
+                let gap1 = row[j].0 - row[i].0;
+                let gap2 = row[k].0 - row[j].0;
+                if gap1 < w * 0.10 || gap1 > w * 0.35 {
+                    continue;
+                }
+                let err = (gap1 - gap2).abs();
+                if err <= w * 0.05 && err < best_err {
+                    best_err = err;
+                    triple = Some([row[i], row[j], row[k]]);
+                }
+            }
+        }
+    }
+    let Some(t) = triple else {
+        diag3(format!(
+            "找不到等距三连（{} 个候选点: {:?}）",
+            row.len(),
+            row.iter().map(|c| (c.0 as i32, c.1 as i32)).collect::<Vec<_>>()
+        ));
+        return Ok(None);
+    };
+    let centers = t.to_vec();
     let (fw, fh) = (400i32, 72i32);
     let mut crops = vec![];
     let mut scr = vec![];
-    for (cx, cy, _) in centers.iter().take(3) {
+    for (cx, cy) in centers.iter().take(3) {
         let x = (*cx as i32 - fw / 2).max(0);
         let y = (*cy as i32 - fh / 2).max(0);
         let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
@@ -909,8 +990,8 @@ fn show_hero_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_scale: f64, _s: &
 fn show_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_scale: f64, s: &Settings, centers: Option<&[(i32, i32)]>) -> tauri::Result<()> {
     let Some(win) = overlay(app) else { return Ok(()) };
     let scale = game_scale * s.overlay_scale;
-    let card_w = (322.0 * scale).round();
-    let h = (196.0 * scale).round();
+    let card_w = (360.0 * scale).round();
+    let h = (248.0 * scale).round();
     // 三张推荐卡分别对齐到游戏里三张海克斯卡的中心：窗口覆盖「第一张中心 → 第三张中心」
     // 有检测器时直接用真实卡中心，否则退回识别框中心
     let pair = match centers {
@@ -1129,6 +1210,38 @@ fn chrono_now() -> String {
     let rem = secs % 86400;
     let (y, m, d) = crate::datasource::civil_from_days(days as i64);
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：出装窗与海克斯推荐必须拿到同一个英雄。
+    /// 历史 bug 是推荐侧写成 manual.or(detected)，残留手选 #4 覆盖了实时识别的 #42。
+    #[test]
+    fn hero_resolution_prefers_live_detection() {
+        let mut s = Settings::default();
+        s.manual_hero_id = Some(4);
+        let mut e = Engine::default();
+        e.detected_hero = Some((42, "英勇投弹手".into()));
+        e.hero_source = "live".into();
+        assert_eq!(resolve_hero(&s, &e), Some(42));
+    }
+
+    #[test]
+    fn hero_resolution_falls_back_to_manual() {
+        let mut s = Settings::default();
+        s.manual_hero_id = Some(4);
+        let e = Engine::default();
+        assert_eq!(resolve_hero(&s, &e), Some(4));
+    }
+
+    #[test]
+    fn hero_resolution_is_none_without_any_source() {
+        let s = Settings::default();
+        let e = Engine::default();
+        assert_eq!(resolve_hero(&s, &e), None);
+    }
 }
 
 

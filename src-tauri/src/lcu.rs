@@ -41,17 +41,63 @@ fn base64(input: &[u8]) -> String {
 /// 对局内「实时客户端数据」接口（http://127.0.0.1:2999，无需鉴权）。
 /// 比 LCU session 更可靠：进了游戏、甚至客户端最小化都还在，返回自己的英文英雄名。
 pub fn live_champion() -> Option<String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(700)).build();
-    let v: Value = agent
-        .get("http://127.0.0.1:2999/liveclientdata/activeplayer")
-        .call()
-        .ok()?
-        .into_json()
-        .ok()?;
-    v.get("championName")
-        .and_then(|c| c.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+    // 实机验证：国服的 Live Client Data 只开 HTTPS（自签证书），纯 http 一律拿不到数据
+    let mut cfg = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAny))
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let agent = ureq::AgentBuilder::new()
+        .tls_config(Arc::new(cfg))
+        .timeout(Duration::from_millis(700))
+        .build();
+
+    for base in ["https://127.0.0.1:2999", "http://127.0.0.1:2999"] {
+        // activeplayer 是首选；少数版本里 championName 为空，再用 playerlist 按自己名字反查
+        if let Ok(resp) = agent
+            .get(&format!("{}/liveclientdata/activeplayer", base))
+            .call()
+        {
+            if let Ok(v) = resp.into_json::<Value>() {
+                if let Some(name) = v
+                    .get("championName")
+                    .and_then(|c| c.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(name.to_string());
+                }
+                let summ = v
+                    .get("summonerName")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !summ.is_empty() {
+                    if let Ok(resp) = agent
+                        .get(&format!("{}/liveclientdata/playerlist", base))
+                        .call()
+                    {
+                        if let Ok(list) = resp.into_json::<Value>() {
+                            if let Some(arr) = list.as_array() {
+                                for p in arr {
+                                    let n = p.get("summonerName").and_then(|c| c.as_str()).unwrap_or("");
+                                    if n == summ {
+                                        if let Some(cn) =
+                                            p.get("championName").and_then(|c| c.as_str())
+                                        {
+                                            if !cn.is_empty() {
+                                                return Some(cn.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 impl Lcu {

@@ -336,8 +336,25 @@ fn main() {
         println!("采样结束，共保存 {} 个样本", saved);
         return;
     }
+    hide_console();
     hexlite_lib::run().expect("HexLite 启动失败");
 }
+
+/// GUI 启动时把自己那块控制台窗口藏掉（CLI 子命令仍保留输出）
+#[cfg(windows)]
+fn hide_console() {
+    use windows::Win32::System::Console::GetConsoleWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    unsafe {
+        let h = GetConsoleWindow();
+        if !h.is_invalid() {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console() {}
 
 fn c_aug_name(cat: &hexlite_lib::catalog::Catalog, i: usize) -> String {
     cat.augments.get(i).map(|a| a.name.clone()).unwrap_or_default()
