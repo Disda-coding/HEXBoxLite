@@ -143,6 +143,14 @@
     return `<td class="${k}"${title ? ` title="${esc(title)}"` : ''}>${na ? '—' : pct(v)}</td>`;
   }
 
+  // 英雄头像：ddragon 方形图，拿不到就露灰底方块（不塌版、不弹破图）
+  function avTag(alias) {
+    const a = String(alias || '');
+    if (!a) return '<span class="av"></span>';
+    const ver = ((state && state.catalog && state.catalog.patch) || '16.23') + '.1';
+    return `<img class="av" loading="lazy" alt="" src="https://ddragon.leagueoflegends.com/cdn/${ver}/img/champion/${encodeURIComponent(a)}.png" onerror="this.style.opacity=0">`;
+  }
+
   function renderHeroes(force) {
     const body = $('heroList');
     if (!body) return;
@@ -182,7 +190,7 @@
       html +=
         `<tr data-id="${esc(h.id)}" class="${pick ? 'cur' : ''}">` +
         `<td class="idx">${String(i + 1).padStart(2, '0')}</td>` +
-        `<td class="nm" title="${esc(h.alias || '')}">${mark(h.name, q)}<em>${esc(h.title || '')}</em></td>` +
+        `<td class="nm" title="${esc(h.alias || '')}">${avTag(h.alias)}<span class="nm-tx">${mark(h.name, q)}<em>${esc(h.title || '')}</em></span></td>` +
         wrCell('resg', h.wr, dimResg, 'ResG 全局胜率') +
         wrCell('hex', h.hex_wr, dimHex, gamesTip) +
         `<td class="pr${dimHex ? ' dim' : ''}${h.hex_pr == null ? ' na' : ''}" title="HexBox 出场率">${h.hex_pr == null ? '—' : pct(h.hex_pr)}</td>` +
@@ -762,6 +770,34 @@
     loadHexbox(Number(key), d);
   }
 
+  // 报头：挂当前英雄的头像与启动图（拿不到图就整块收起，不占位）
+  function setHeadHero(h) {
+    const wrap = $('headHero'), art = $('headArt'), av = $('headHeroAv');
+    if (!wrap || !art) return;
+    if (!h || !h.alias) {
+      wrap.hidden = true;
+      art.hidden = true;
+      art.innerHTML = '';
+      art.removeAttribute('data-alias');
+      return;
+    }
+    const ver = ((state && state.catalog && state.catalog.patch) || '16.23') + '.1';
+    wrap.hidden = false;
+    if (av) {
+      av.style.visibility = 'visible';
+      av.src = `https://ddragon.leagueoflegends.com/cdn/${ver}/img/champion/${encodeURIComponent(h.alias)}.png`;
+      av.onerror = () => { av.style.visibility = 'hidden'; };
+    }
+    $('headHeroName').textContent = h.name || '';
+    $('headHeroMeta').textContent = [h.tier, h.wr != null ? `全局胜率 ${pct(h.wr)}` : '']
+      .filter(Boolean).join(' · ');
+    if (art.getAttribute('data-alias') !== h.alias) {
+      art.setAttribute('data-alias', h.alias);
+      art.hidden = false;
+      art.innerHTML = `<img alt="" src="https://ddragon.leagueoflegends.com/cdn/img/champion/splash/${encodeURIComponent(h.alias)}_0.jpg" onerror="this.parentNode.hidden=true">`;
+    }
+  }
+
   function renderBook() {
     const tb = $('bookRows');
     if (!tb) return;
@@ -769,6 +805,7 @@
     const view = $('bookView');
 
     if (!bookData) {
+      setHeadHero(null);
       $('bookHero').textContent = bookErr ? '读不到这份账' : '没选人';
       $('bookMeta').textContent = bookErr || '上面名册点一个，或者等它自己认';
       pick.hidden = false;
@@ -781,6 +818,7 @@
     }
 
     const h = bookData.hero || {};
+    setHeadHero(h);
     $('bookHero').textContent = h.name || '未知';
     $('bookMeta').textContent =
       `${h.title || ''} · 全局胜率 ${pct(h.wr)} · 覆盖 ${bookData.augment_count || 0} 个符文 · 共 ${fmtN(bookData.total_games)} 场`;
