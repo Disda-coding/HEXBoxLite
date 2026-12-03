@@ -874,7 +874,7 @@
     let combos = (bookData && bookData.items && bookData.items.combos) || [];
     // 兼容旧缓存：只有 order 没有 combos 时，拿 best_order 顶上一条
     if (!combos.length && order && order.names) {
-      combos = [{ names: order.names, wr: order.wr, games: order.games, pr: order.pr, delta: order.delta }];
+      combos = [{ ids: order.ids, names: order.names, wr: order.wr, games: order.games, pr: order.pr, delta: order.delta }];
     }
     const comboTotal = combos.length;
     combos = combos
@@ -884,20 +884,33 @@
         ? b.wr - a.wr
         : (b.pr || 0) - (a.pr || 0)));
 
+    // 装备图标：随包内置 PNG 优先（游戏内 ddragon 常超时），缺图回退 CDN，最后留一个空框
+    const ddVer = () => ((state && state.catalog && state.catalog.patch) || '16.23') + '.1';
+    const itemIcon = (id, name) => {
+      const tip = esc(name || '');
+      if (!id) return `<i class="ic-empty" title="${tip}"></i>`;
+      const fb = `https://ddragon.leagueoflegends.com/cdn/${ddVer()}/img/item/${id}.png`;
+      return `<img src="icons/items/${id}.png" data-fb="${fb}" alt="" title="${tip}">`;
+    };
+
+    // 第5件：五件套按购买顺序排一行图标，名字退成小字（一眼看差异，不用逐字读）
     const comboRow = (c, i) => {
       const d = c.delta != null ? c.delta : null;
-      const dtxt = d == null ? '' : `<span class="${d >= 0 ? 'up' : 'dn'}">${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(1)}</span>`;
+      const names = c.names || [];
+      const ids = c.ids || [];
+      const strip = (ids.length ? ids : names.map(() => null))
+        .map((id, k) => itemIcon(id, names[k]))
+        .join('');
+      const cls = i === 0 ? 'r1' : i === 1 ? 'r2' : i === 2 ? 'r3' : '';
+      const dtxt = d == null ? '' : `<i class="${d >= 0 ? 'up' : 'dn'}">${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(1)}</i>`;
       return (
-        `<div class="cmb">` +
-        `<div class="no">${String(i + 1).padStart(2, '0')}</div>` +
-        `<div>` +
-        `<div class="names">${c.names.map((n, k) => (k === 0 ? `<b>${esc(n)}</b>` : esc(n))).join(' · ')}</div>` +
-        `<div class="nums">` +
-        `<span class="w ${d == null ? '' : d >= 0 ? 'up' : 'dn'}">${pct(c.wr)}</span>` +
-        dtxt +
-        `<span>选用 ${c.pr != null ? pct(c.pr) : '—'}</span>` +
-        `<span>${fmtN(c.games)} 局</span>` +
-        `</div></div></div>`
+        `<div class="cmb" title="${esc(names.join(' · '))}">` +
+        `<div class="rk ${cls}">${String(i + 1).padStart(2, '0')}</div>` +
+        `<div class="strip">${strip}</div>` +
+        `<div class="stat"><span class="wr"><b>${pct(c.wr)}</b>${dtxt}</span>` +
+        `<small>选用 ${c.pr != null ? pct(c.pr) : '—'} · ${fmtN(c.games)} 局</small></div>` +
+        `<div class="names">${names.map((n, k) => (k === 0 ? `<b>${esc(n)}</b>` : esc(n))).join('·')}</div>` +
+        `</div>`
       );
     };
 
@@ -912,6 +925,7 @@
       return (
         `<div class="it">` +
         `<div class="no">${String(i + 1).padStart(2, '0')}</div>` +
+        `${itemIcon(it.id, it.name)}` +
         `<div class="nm">${esc(it.name)}</div>` +
         `<div class="wr">${pct(it.wr)}${withDelta ? dtag(it.delta) : ''}<small>${sub}</small></div>` +
         `</div>`
@@ -920,18 +934,28 @@
 
     let html = '';
     if (combos.length) {
-      html += `<div class="ihead">ResG 第5件 · ${itemSort === 'wr' ? '按胜率' : '按选用率'}<i>整条五件套，不是单件</i></div>`;
+      html += '<div class="ihead"><span>ResG 第5件 · 五件套</span><i>红=高于英雄胜率 · 绿=低于</i></div>';
       html += combos.map((c, i) => comboRow(c, i)).join('');
     } else if (comboTotal) {
       html += `<div class="empty-hint">筛得太狠了，一条不剩。放宽场次或清掉搜索。</div>`;
     } else if (resg.length) {
-      html += `<div class="ihead">ResG · 单件按胜率<i>没有组合数据，退回单件</i></div>`;
+      html += '<div class="ihead"><span>ResG · 单件按胜率</span><i>没有组合数据，退回单件</i></div>';
       html += resg.map((it, i) => itemRow(it, i, true)).join('');
     }
     $('itemCount').textContent = comboTotal ? `${combos.length} / ${comboTotal} 条` : '';
 
     $('itemSrc').textContent = combos.length ? 'ResG' : resg.length && hex.length ? 'ResG + Hexdata' : resg.length ? 'ResG' : hex.length ? 'Hexdata' : '两源都没有';
-    $('itemList').innerHTML = html || '<div class="empty-hint">这个英雄还没出装数据。重新拉一次数据试试。</div>';
+    const list = $('itemList');
+    list.innerHTML = html || '<div class="empty-hint">这个英雄还没出装数据。重新拉一次数据试试。</div>';
+    // 图标兜底：内置 PNG 缺图 → CDN，再失败就留空框（不塌版）
+    list.querySelectorAll('img[data-fb]').forEach((im) => {
+      const fail = () => {
+        const fb = im.getAttribute('data-fb');
+        if (fb) { im.removeAttribute('data-fb'); im.src = fb; } else { im.style.visibility = 'hidden'; }
+      };
+      im.addEventListener('error', fail);
+      if (im.complete && im.naturalWidth === 0) fail();
+    });
   }
 
   function qName(q) {

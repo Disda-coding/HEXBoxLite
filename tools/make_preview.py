@@ -177,16 +177,26 @@ def main() -> int:
 
         items = cat.get("items", {}).get(hid, {})
         resg = [{
-            "name": item_names.get(str(i["id"]), f"#{i['id']}"), "wr": i["wr"],
+            "id": i["id"], "name": item_names.get(str(i["id"]), f"#{i['id']}"), "wr": i["wr"],
             "games": i["games"], "pr": i.get("pr"), "score": i.get("score"), "delta": i.get("delta"),
         } for i in items.get("resg", [])]
+
+        # 与 Rust hero_detail 同口径：第5件装备组合带 ids（控制台要画图标）
+        def pack_order(o):
+            return {
+                "ids": o["items"], "names": [item_names.get(str(i), f"#{i}") for i in o["items"]],
+                "wr": o["wr"], "games": o["games"], "pr": o.get("pr") or 0.0,
+            }
+        orders = [pack_order(o) for o in items.get("orders", [])]
+        combos = [dict(o, delta=o["wr"] - ch["wr"]) for o in orders]
+        best = max([o for o in orders if o["games"] >= 50], key=lambda o: o["wr"], default=None)
         details[hid] = {
             "hero": {"id": ch["id"], "name": ch["name"], "title": ch["title"],
                      "alias": ch["alias"], "wr": ch["wr"], "tier": ch["tier"]},
             "total_games": total, "augment_count": len(rows),
             "hex_count": sum(1 for r in rows if r["hex_score"] is not None),
             "rows": rows, "recs": recs[:40],
-            "items": {"resg": resg, "hex": [], "combos": [], "order": None},
+            "items": {"resg": resg, "hex": [], "combos": combos, "order": best},
         }
 
     mock = {

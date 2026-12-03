@@ -502,22 +502,23 @@ fn hero_detail(state: tauri::State<'_, Shared>, hero_id: u64) -> Option<serde_js
         list.into_iter()
             .map(|(name, s)| {
                 serde_json::json!({
-                    "name": name, "wr": s.wr, "games": s.games, "pr": s.pr, "score": s.score,
+                    "id": s.id, "name": name, "wr": s.wr, "games": s.games, "pr": s.pr, "score": s.score,
                     "delta": s.delta
                 })
             })
             .collect::<Vec<_>>()
     };
     // ResG 第5件「装备组合」：整条五件套，不是单件装备排行
+    // ids 是给控制台画装备图标用的（只给中文名没法一眼认出五件套的差异）
     let order = cat.best_order(hero_id).map(|(names, o)| {
-        serde_json::json!({ "names": names, "wr": o.wr, "games": o.games, "pr": o.pr })
+        serde_json::json!({ "ids": o.items, "names": names, "wr": o.wr, "games": o.games, "pr": o.pr })
     });
     let combos: Vec<serde_json::Value> = cat
         .combos(hero_id)
         .into_iter()
         .map(|(names, o)| {
             serde_json::json!({
-                "names": names, "wr": o.wr, "games": o.games, "pr": o.pr,
+                "ids": o.items, "names": names, "wr": o.wr, "games": o.games, "pr": o.pr,
                 "delta": o.wr - c.wr
             })
         })

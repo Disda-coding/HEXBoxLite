@@ -496,13 +496,14 @@ table.book.only-resg th:nth-child(4),table.book.only-resg td:nth-child(4){displa
 /* ---- 推荐视图 ---- */
 .pick{display:grid;grid-template-columns:1.5fr 1fr;gap:30px;align-items:start;}
 .pick-cap{display:flex;justify-content:space-between;align-items:baseline;gap:10px;
-  font-size:10px;letter-spacing:.22em;text-transform:uppercase;color:var(--ink-3);
-  border-bottom:1.5px solid rgba(23,19,14,.45);padding-bottom:6px;margin-bottom:8px;}
+  font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-3);
+  border-bottom:1.5px solid rgba(23,19,14,.45);padding-bottom:6px;margin-bottom:8px;
+  white-space:nowrap;}
 .pick-cap em{font-style:normal;letter-spacing:.04em;text-transform:none;color:var(--ink-3);}
-.sorttabs{display:inline-flex;gap:0;margin-left:auto;margin-right:auto;}
+.sorttabs{display:inline-flex;gap:0;margin-left:auto;margin-right:0;flex:none;}
 .sorttabs button{
-  font:inherit;font-size:10px;letter-spacing:.08em;text-transform:none;
-  padding:2px 8px;background:none;border:1px solid rgba(23,19,14,.32);color:var(--ink-3);
+  font:inherit;font-size:9.5px;letter-spacing:.06em;text-transform:none;
+  padding:2px 6px;background:none;border:1px solid rgba(23,19,14,.32);color:var(--ink-3);
   cursor:pointer;margin-left:-1px;
 }
 .sorttabs button:hover{color:var(--ink);}
@@ -528,17 +529,34 @@ table.book.only-resg th:nth-child(4),table.book.only-resg td:nth-child(4){displa
 .frow .fsearch:focus{border-bottom-color:var(--rust);}
 .frow .fsearch::placeholder{color:var(--ink-3);letter-spacing:.06em;}
 
-/* 第5件 · 装备组合 */
-.cmb{display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;
-  padding:8px 0;border-bottom:1px dotted rgba(23,19,14,.22);}
-.cmb .no{font-family:"Bahnschrift",monospace;font-size:11px;font-weight:700;color:var(--ink-3);padding-top:2px;}
-.cmb .names{font-size:12px;line-height:1.45;color:var(--ink);}
-.cmb .names b{font-weight:700;}
-.cmb .nums{display:flex;gap:12px;align-items:baseline;margin-top:2px;
-  font-family:"Bahnschrift",monospace;font-size:10.5px;color:var(--ink-3);}
-.cmb .nums .w{font-size:12.5px;font-weight:800;letter-spacing:.02em;}
-.cmb .nums .w.up{color:var(--rust);}
-.cmb .nums .w.dn{color:var(--pine);}
+/* 第5件 · 装备组合（图标为主，名字退成小字） */
+.cmb{display:grid;grid-template-columns:16px minmax(0,1fr) auto;
+  grid-template-areas:"rk strip stat" "rk names stat";
+  column-gap:9px;row-gap:1px;padding:6px 2px 7px;border-bottom:1px dotted rgba(23,19,14,.22);}
+.cmb:nth-child(even){background:rgba(255,255,255,.26);}
+.cmb:hover{background:rgba(255,255,255,.5);}
+.cmb .rk{grid-area:rk;align-self:start;margin-top:1px;width:15px;height:16px;
+  display:grid;place-items:center;background:rgba(23,19,14,.08);
+  font-family:"Bahnschrift",monospace;font-size:9.5px;font-weight:700;color:var(--ink-3);}
+.cmb .rk.r1{background:var(--rust);color:var(--paper);}
+.cmb .rk.r2{background:var(--mustard);color:var(--paper);}
+.cmb .rk.r3{background:var(--pine);color:var(--paper);}
+.cmb .strip{grid-area:strip;display:flex;gap:3px;}
+.cmb .strip img,.cmb .strip .ic-empty{width:26px;height:26px;flex:none;display:block;
+  border:1.5px solid rgba(23,19,14,.6);background:#241e16;box-shadow:1.5px 1.5px 0 rgba(23,19,14,.18);}
+.cmb .strip .ic-empty{background:rgba(23,19,14,.06);border-style:dashed;box-shadow:none;}
+.cmb .stat{grid-area:stat;display:grid;justify-items:end;gap:2px;align-self:start;
+  font-family:"Bahnschrift",monospace;line-height:1.1;}
+.cmb .stat .wr{display:flex;align-items:baseline;gap:5px;}
+.cmb .stat b{font-size:15px;font-weight:800;letter-spacing:.01em;font-variant-numeric:tabular-nums;}
+.cmb .stat i{font-style:normal;font-size:9.5px;font-weight:800;letter-spacing:0;
+  min-width:25px;text-align:right;}
+.cmb .stat i.up{color:#c0392b;}
+.cmb .stat i.dn{color:#1f8449;}
+.cmb .stat small{font-size:9.5px;font-weight:400;color:var(--ink-3);letter-spacing:.02em;white-space:nowrap;}
+.cmb .names{grid-area:names;font-size:9.5px;line-height:1.45;color:var(--ink-3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cmb .names b{font-weight:700;color:var(--ink-2);}
 
 .pk{display:grid;grid-template-columns:26px minmax(0,1fr) 58px 74px;align-items:center;gap:10px;
   padding:7px 0;border-bottom:1px dotted rgba(23,19,14,.22);}
@@ -557,9 +575,14 @@ table.book.only-resg th:nth-child(4),table.book.only-resg td:nth-child(4){displa
 .tg.no{color:var(--ink-3);}
 .pk.top .nm{font-size:14px;}
 
-.it{display:grid;grid-template-columns:22px minmax(0,1fr) 66px;align-items:center;gap:9px;
-  padding:7px 0;border-bottom:1px dotted rgba(23,19,14,.22);}
-.it .no{font-family:"Bahnschrift",monospace;font-size:10px;color:var(--ink-3);}
+/* 单件装备（没有组合数据时退回） */
+.it{display:grid;grid-template-columns:14px 26px minmax(0,1fr) 76px;align-items:center;gap:9px;
+  padding:5px 2px;border-bottom:1px dotted rgba(23,19,14,.22);}
+.it:hover{background:rgba(255,255,255,.34);}
+.it .no{font-family:"Bahnschrift",monospace;font-size:9.5px;color:var(--ink-3);}
+.it img,.it .ic-empty{width:26px;height:26px;display:block;flex:none;
+  border:1.5px solid rgba(23,19,14,.6);background:#241e16;box-shadow:1.5px 1.5px 0 rgba(23,19,14,.18);}
+.it .ic-empty{background:rgba(23,19,14,.06);border-style:dashed;box-shadow:none;}
 .it .nm{font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .it .wr{font-family:"Bahnschrift",monospace;font-size:12.5px;text-align:right;color:var(--pine);}
 .it .wr small{display:block;font-size:9.5px;color:var(--ink-3);font-weight:400;letter-spacing:.04em;}
