@@ -266,5 +266,30 @@ cargo run --example update_selftest   # 8 项：正常/篡改/错钥/无签名/�
 cargo run --example update_selftest -- --dir ..\dist
 ```
 
+## 数据热更新（不用重装）
+
+海克斯名单和胜率统计走另一条轻量通道，和上面的 exe 更新互不干扰：
+
+```text
+GET data-release/manifest.json（仓库 raw 直链，push 即生效）
+  → 比对 data\.catalog-version
+  → 下载 catalog.json 到 data\_data_incoming\
+  → 校验 sha256（纯 JSON，不执行代码，不需要 minisign）
+  → 原子替换（旧文件挪 .bak，失败回滚）→ 写版本标记
+```
+
+启动时静默检查，失败只记日志、继续用本地数据。因为目录在启动时已加载进内存，**替换后下次启动生效**；控制台也提供 `data_update_check` 手动触发。设置 `HEXLITE_DATA_MANIFEST` 可指向自建清单。
+
+维护数据（每次版本更新后跑一遍）：
+
+```powershell
+python tools\sync_augments.py      # 从 LCU 资源拉官方 ARAM 名单 → src-tauri\data\aram_official.json
+# 用 HexLite 的 --fetch 重抓 ResG / HexData 统计，覆盖 %LOCALAPPDATA%\HexLite\data\catalog.json
+python tools\pack_data.py          # 剔掉旧版占位条目 → data-release\manifest.json + catalog.json
+git add data-release && git commit && git push   # push 完客户端下次启动就拿到
+```
+
+补充：官方 `cherry-augments.json` 里 `ARAM_` 条目的 `id` 与统计站 id 是同一套，所以两边按 id 对齐；统计站还没命名的海克斯用官方名补上，识别与推荐都能覆盖。
+
 ## 合规
 仅做屏幕截图识别与 Riot 官方开放的 LCU 只读接口（lockfile 鉴权读 `/lol-gameflow/v1/session`）；不注入进程、不读写游戏内存、不模拟点击、不修改游戏文件。
