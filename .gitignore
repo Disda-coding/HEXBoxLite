@@ -15,3 +15,4 @@ src-tauri/data/aram_missing.json
 .keys/
 
 target-l2check/
+target-l2release/

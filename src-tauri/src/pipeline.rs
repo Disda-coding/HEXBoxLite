@@ -586,6 +586,11 @@ fn in_aram_game() -> bool {
     p.phase == "InProgress" && (p.mode == "大乱斗" || p.mode == "极地大乱斗")
 }
 
+/// 只认出一个卡名时，必须达到这个置信度才允许上屏。
+/// 实机里中间卡常因动画/遮挡只认出「[T」「[热者」残字，其余卡却能 100% 命中；
+/// 旧规则要求 ≥2 槽确认，导致整轮不提示。
+const SINGLE_SLOT_MIN_CONFIDENCE: f64 = 0.92;
+
 fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) -> Option<Recommendation> {
     // 临时隐藏
     {
@@ -863,7 +868,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         cfg.min_frames
     );
 
-    if !outcome.gate_passes(&cfg) {
+    // 常规门槛：≥2 槽确认；高置信单槽兜底：只认出一张也上屏，其余标「未识别」。
+    let single_ok = outcome.confirmed >= 1 && outcome.payload_confidence >= SINGLE_SLOT_MIN_CONFIDENCE;
+    if !outcome.gate_passes(&cfg) && !single_ok {
         let mut e = state.engine.lock().unwrap();
         e.weak_count = e.weak_count.saturating_add(1);
         let weak = e.weak_count;
@@ -943,8 +950,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     rec.elapsed_ms = total_ms;
     rec.generated_at = format!("{}", chrono_now());
     e.status = format!(
-        "确认 {}/3 · 置信 {:.0}% · OCR {:.0}ms · 第 {} 轮",
+        "确认 {}/3{} · 置信 {:.0}% · OCR {:.0}ms · 第 {} 轮",
         matched,
+        if single_ok && !outcome.gate_passes(&cfg) { " · 单槽高置信" } else { "" },
         outcome.payload_confidence * 100.0,
         ocr_ms,
         round
