@@ -100,7 +100,7 @@
         <span class="num">${whole}<small>.${frac}</small></span>
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
-      <div class="rw">${lowMatch ? `<span class="gm raw">原文「${esc(c.raw_text || '空')}」· 匹配 ${Math.round(c.match_score || 0)}</span>` : `ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${games(c.games)}</span>`}</div>
+      <div class="rw">ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${games(c.games)}</span></div>
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }
