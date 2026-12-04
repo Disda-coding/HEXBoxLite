@@ -20,6 +20,9 @@ pub struct Engine {
     pub round: u32,
     pub in_round: bool,
     pub last_triple: Option<Vec<Option<usize>>>,
+    /// 刷新后候选有变化时，连续几轮观察到同一组新三卡才允许替换旧推荐
+    pub pending_triple: Option<Vec<Option<usize>>>,
+    pub pending_triple_frames: u8,
     pub detected_hero: Option<(u64, String)>,
     pub hero_source: String,
     pub phase: String,
@@ -74,6 +77,8 @@ impl Default for Engine {
             round: 0,
             in_round: false,
             last_triple: None,
+            pending_triple: None,
+            pending_triple_frames: 0,
             detected_hero: None,
             hero_source: String::new(),
             phase: String::new(),
@@ -542,7 +547,12 @@ pub fn force_tick(app: &tauri::AppHandle) -> Result<Recommendation> {
     let state = app.state::<Shared>();
     let s = state.settings.lock().unwrap().clone();
     state.engine.lock().unwrap().last_sig = None;
-    state.engine.lock().unwrap().last_triple = None;
+    {
+        let mut e = state.engine.lock().unwrap();
+        e.last_triple = None;
+        e.pending_triple = None;
+        e.pending_triple_frames = 0;
+    }
     run_cycle(app, &state, &s, true).ok_or_else(|| anyhow::anyhow!("未检测到三选一界面（截图区域无文字特征）"))
 }
 
@@ -882,6 +892,29 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     }
     state.engine.lock().unwrap().weak_count = 0;
 
+    // 刷新后的新卡必须连续 3 轮给出同一组结果才能替换已经在显示的推荐。
+    // 否则刷新动画里 OCR 把某张卡认成别的符文，单帧/两帧就会把推荐带偏。
+    {
+        let mut e = state.engine.lock().unwrap();
+        let old = e.last_triple.clone();
+        let stable = if force || old.is_none() || slots == old.clone().unwrap_or_default() {
+            e.pending_triple = None;
+            e.pending_triple_frames = 0;
+            true
+        } else if e.pending_triple.as_ref() == Some(&slots) {
+            e.pending_triple_frames = e.pending_triple_frames.saturating_add(1);
+            e.pending_triple_frames >= 3
+        } else {
+            e.pending_triple = Some(slots.clone());
+            e.pending_triple_frames = 1;
+            false
+        };
+        if !stable {
+            e.status = format!("刷新中 · 新组合待确认 {}/3", e.pending_triple_frames);
+            return None;
+        }
+    }
+
     let hero = {
         let e = state.engine.lock().unwrap();
         resolve_hero(s, &e)
@@ -917,6 +950,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         round
     );
     e.last_rec = Some(rec.clone());
+    e.last_triple = Some(slots.clone());
+    e.pending_triple = None;
+    e.pending_triple_frames = 0;
     // 候选内容签名：三个槽位 + 轮次 + 英雄 + 分数，都没变就不重复推送（避免页面反复重绘闪烁）
     let payload = payload_sig(&slots, round, hero, &rec);
     let need_emit = e.last_payload != Some(payload);
@@ -1379,6 +1415,8 @@ pub fn refresh_hero(app: &tauri::AppHandle) {
                     e.round = 0;
                     e.in_round = false;
                     e.last_triple = None;
+                    e.pending_triple = None;
+                    e.pending_triple_frames = 0;
                 }
             }
             if sess.phase == "GameInProgress" {
