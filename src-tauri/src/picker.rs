@@ -78,6 +78,24 @@ fn mode_label(mode: &str) -> String {
     }
 }
 
+/// 按英雄名构造一行：画面识别只给名字、没有 id
+fn row_by_name(cat: &Catalog, name: &str, side: &str, slot: i32) -> Option<Row> {
+    let c = cat.champions.iter().find(|c| c.name == name)?;
+    let games = crate::hexbox::roster_for(&c.name).map(|r| r.games).unwrap_or(0);
+    Some(Row {
+        champion_id: c.id,
+        name: c.name.clone(),
+        title: c.title.clone(),
+        alias: c.alias.clone(),
+        wr: c.wr,
+        tier: c.tier.clone().unwrap_or_default(),
+        games,
+        side: side.to_string(),
+        slot,
+        is_local: false,
+    })
+}
+
 /// 构建一行；目录里查不到就不显示（避免出现空壳行）
 fn row_for(cat: &Catalog, id: u64, side: &str, slot: i32, is_local: bool) -> Option<Row> {
     let idx = *cat.champ_by_id.get(&id)?;
@@ -208,6 +226,27 @@ pub fn tick(app: &tauri::AppHandle) {
         let id = if p.champion_id > 0 { p.champion_id } else { p.intent_id };
         if let Some(r) = row_for(&cat, id, "ally", (i + 1) as i32, p.cell == cs.local_cell) {
             rows.push(r);
+        }
+    }
+    // 国服大乱斗里 LCU 有时只同步了 3 个队友的 championId（其余还在同步/换英雄），
+    // 而客户端左侧 5 行英雄名在画面上是齐的 —— 用 pipeline 的画面识别结果补齐。
+    if rows.iter().filter(|r| r.side == "ally").count() < 5 {
+        let already: Vec<String> = rows.iter().filter(|r| r.side == "ally").map(|r| r.name.clone()).collect();
+        let extra = {
+            let st = app.state::<crate::Shared>();
+            let e = st.engine.lock().unwrap();
+            e.hero_rows.clone()
+        };
+        for (idx, name) in extra {
+            if rows.iter().filter(|r| r.side == "ally").count() >= 5 {
+                break;
+            }
+            if already.contains(&name) {
+                continue;
+            }
+            if let Some(r) = row_by_name(&cat, &name, "ally", (idx + 1) as i32) {
+                rows.push(r);
+            }
         }
     }
     for (i, p) in cs.their_team.iter().enumerate() {

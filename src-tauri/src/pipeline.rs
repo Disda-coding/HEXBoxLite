@@ -41,6 +41,8 @@ pub struct Engine {
     /// 英雄列表内容签名与窗口几何，用于去重防闪烁
     pub hero_sig: Option<u64>,
     pub hero_geom: Option<(i32, i32, u32, u32)>,
+    /// 最近一次画面识别到的左侧 5 行英雄（idx, 名字）：LCU 缺人时给选人浮层补位
+    pub hero_rows: Vec<(usize, String)>,
     /// 正在后台抓出装的英雄 id（防止重复请求）
     pub items_pending: Option<u64>,
     /// 连续「像三选一但没认出符文」的次数
@@ -96,6 +98,7 @@ impl Default for Engine {
             hero_mode: false,
             hero_sig: None,
             hero_geom: None,
+            hero_rows: Vec::new(),
             items_pending: None,
             weak_count: 0,
             hide_hint_misses: 0,
@@ -779,6 +782,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             e.last_sig = None;
             e.last_payload = None;
             e.hero_sig = None;
+            e.hero_rows.clear();
             e.hero_mode = false;
             e.same_sig = 0;
             // 这轮三选一结束：累计证据清零，下一轮从零开始确认
@@ -805,6 +809,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             e.hero_mode = false;
             e.hero_sig = None;
             e.hero_geom = None;
+            e.hero_rows.clear();
             drop(e);
             let _ = app.emit_to("overlay", "hero-clear", ());
         }
@@ -1380,6 +1385,7 @@ fn run_champ_select(app: &tauri::AppHandle, state: &Shared, s: &Settings) -> boo
         e.hero_mode = false;
         e.hero_geom = None;
         e.hero_sig = None;
+        e.hero_rows.clear();
         e.last_triple = None;
         e.last_payload = None;
         e.last_sig = None;
@@ -1444,11 +1450,14 @@ fn try_hero_list(app: &tauri::AppHandle, state: &Shared, s: &Settings, ox: i32, 
             sig = sig.wrapping_mul(0x100000001b3);
         }
     }
+    // 留给选人浮层补位：LCU 有时只给 3 个队友的 championId，画面这 5 行更全
+    let rows_snapshot: Vec<(usize, String)> = heroes.iter().map(|h| (h.idx, h.name.clone())).collect();
     let payload = serde_json::json!({ "scale": scale, "rows": heroes });
     let (need_emit, visible) = {
         let mut e = state.engine.lock().unwrap();
         let need = e.hero_sig != Some(sig);
         e.hero_sig = Some(sig);
+        e.hero_rows = rows_snapshot;
         e.hero_mode = true;
         e.status = format!("选人界面 · 识别 {} / 5 个英雄", payload["rows"].as_array().map(|v| v.len()).unwrap_or(0));
         (need, e.overlay_visible)
