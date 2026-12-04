@@ -5,6 +5,7 @@ pub mod capture;
 pub mod aliases;
 pub mod catalog;
 pub mod config;
+pub mod dataupdate;
 pub mod datasource;
 pub mod hexbox;
 pub mod detector_probe;
@@ -166,6 +167,16 @@ pub fn run() -> Result<()> {
                 .await;
             });
 
+            // 数据热更新：拉仓库 raw 上的 catalog 数据包，sha256 校验后替换磁盘文件。
+            // 本次运行继续用已加载的目录，下次启动生效；失败不影响启动。
+            tauri::async_runtime::spawn(async move {
+                let dir = config::data_dir();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    dataupdate::auto_check(&dir);
+                })
+                .await;
+            });
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
@@ -237,6 +248,7 @@ pub fn run() -> Result<()> {
             hexbox_refresh,
             update_check,
             update_install,
+            data_update_check,
             toggle_overlay,
             debug_capture,
             show_overlay_window,
@@ -690,6 +702,29 @@ async fn update_check(state: tauri::State<'_, Shared>) -> Result<serde_json::Val
     let snap = serde_json::to_value(update::snapshot()).unwrap_or(serde_json::Value::Null);
     match out {
         Ok(_) => Ok(snap),
+        Err(e) => Err(format!("{:#}", e)),
+    }
+}
+
+/// 手动检查 / 应用数据热更新（纯 JSON，不需要重启，下次启动生效）
+#[tauri::command]
+async fn data_update_check() -> Result<serde_json::Value, String> {
+    let url = std::env::var("HEXLITE_DATA_MANIFEST")
+        .unwrap_or_else(|_| dataupdate::DATA_MANIFEST_URL_DEFAULT.to_string());
+    let dir = config::data_dir();
+    let local = dataupdate::local_version(&dir);
+    let work_dir = dir.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || dataupdate::check_and_apply(&work_dir, &url))
+        .await
+        .map_err(|e| e.to_string())?;
+    match out {
+        Ok(updated) => Ok(serde_json::json!({
+            "ok": true,
+            "updated": updated,
+            "local_version": dataupdate::local_version(&dir),
+            "old_version": local,
+            "message": if updated { "数据已更新，下次启动生效" } else { "数据已是最新" },
+        })),
         Err(e) => Err(format!("{:#}", e)),
     }
 }

@@ -96,6 +96,12 @@ pub fn client_rect() -> Option<(i32, i32, i32, i32)> {
     rect_of(client_window()?)
 }
 
+/// 主屏尺寸（物理像素），判断浮层该放哪一侧才不会越界
+pub fn screen_size() -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
 /// 游戏窗口客户区在屏幕上的原点与尺寸；找不到或最小化时返回 None
 pub fn game_client_rect() -> Option<(i32, i32, i32, i32)> {
     rect_of(game_window()?)
@@ -343,6 +349,14 @@ fn capture_auto(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
         GDI_BLANK.fetch_add(1, Ordering::Relaxed);
     }
 
+    // 小区域不转 WGC：单张卡片的裁剪框本来就可能是「均匀暗色」，
+    // 会被 looks_blank 误判成黑屏；而 WGC 的子矩形裁剪切的是窗口客户区，
+    // 小框更容易因为坐标/缩放差异错位，反而把正确的 GDI 图换掉。
+    const WGC_MIN_AREA: usize = 200_000; // 约 600×330
+    if (w as usize) * (h as usize) < WGC_MIN_AREA {
+        return gdi;
+    }
+
     // 纯黑帧才走 WGC；限流避免一屏黑就每 300ms 建一次会话
     let now = Instant::now();
     let mut last = LAST_WGC_TRY.lock().unwrap_or_else(|e| e.into_inner());
@@ -354,11 +368,21 @@ fn capture_auto(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
     drop(last);
 
     match crate::wgc::capture_rect(x, y, w, h) {
-        Ok(img) => {
+        Ok(img) if img.width == w as u32 && img.height == h as u32 => {
             WGC_OK.fetch_add(1, Ordering::Relaxed);
             LAST_USED.store(1, Ordering::Relaxed);
             log::debug!("GDI 纯黑帧，已改用 WGC 抓屏（{}x{}）", w, h);
             Ok(img)
+        }
+        Ok(img) => {
+            // 尺寸对不上说明裁剪没按请求走，宁可回退 GDI，也不要把错位的图送进 OCR
+            WGC_FAIL.fetch_add(1, Ordering::Relaxed);
+            LAST_USED.store(0, Ordering::Relaxed);
+            log::warn!(
+                "WGC 返回尺寸不符（要 {}x{}，给 {}x{}），回退 GDI",
+                w, h, img.width, img.height
+            );
+            gdi
         }
         Err(e) => {
             WGC_FAIL.fetch_add(1, Ordering::Relaxed);

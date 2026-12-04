@@ -8,4 +8,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../ui/overlay.js");
     println!("cargo:rerun-if-changed=../ui/gear.html");
     println!("cargo:rerun-if-changed=../ui/gear.js");
+    println!("cargo:rerun-if-changed=../ui/picker.html");
+    println!("cargo:rerun-if-changed=../ui/picker.js");
+    // 英雄头像随前端一起嵌进 exe；新增/替换头像后必须重新展开资源。
+    println!("cargo:rerun-if-changed-directory=../ui/icons");
 }

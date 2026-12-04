@@ -523,6 +523,7 @@
     if ($('inUpdAuto')) $('inUpdAuto').checked = s.update_auto_check !== false;
     $('inLcu').checked = !!s.lcu_enabled;
     $('inDetector').checked = s.use_detector !== false;
+    if ($('inDumpOffer')) $('inDumpOffer').checked = s.dump_offer_crops !== false;
     $('inOffset').value = s.overlay_offset_y;
     $('inScale').value = s.overlay_scale;
   }
@@ -1209,6 +1210,7 @@
         update_auto_check: $('inUpdAuto') ? $('inUpdAuto').checked : true,
         lcu_enabled: $('inLcu').checked,
         use_detector: $('inDetector').checked,
+        dump_offer_crops: $('inDumpOffer') ? $('inDumpOffer').checked : true,
         overlay_offset_y: Number($('inOffset').value || 24),
         overlay_scale: Number($('inScale').value || 1),
       },

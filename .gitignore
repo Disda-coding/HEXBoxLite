@@ -2,6 +2,8 @@ target/
 target-verify/
 target-build/
 target-rel/
+target-buildukZQx5/
+target-new/
 dist/
 *.log
 _probe/

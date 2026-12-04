@@ -1,0 +1,14 @@
+{
+  "version": "16.23.1",
+  "patch": "16.23",
+  "generated_at": "2026-12-04T12:29:30Z",
+  "notes": "patch 16.23 / 239 符文 / 173 英雄",
+  "files": [
+    {
+      "name": "catalog.json",
+      "url": "https://raw.githubusercontent.com/Disda-coding/HEXBoxLite/main/data-release/catalog.json",
+      "sha256": "38143a0ae3d52612763ee5c0526e44ba17e95b4f3cf2a573befac5b3a53de84e",
+      "bytes": 3421362
+    }
+  ]
+}

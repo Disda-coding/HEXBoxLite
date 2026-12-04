@@ -42,6 +42,8 @@ pub struct Engine {
     pub items_pending: Option<u64>,
     /// 连续「像三选一但没认出符文」的次数
     pub weak_count: u8,
+    /// 连续几轮没看到下方「隐藏海克斯」框；与三卡消失一起作为选完的视觉证据
+    pub hide_hint_misses: u8,
     /// 左上角出装窗：上一次的几何与内容签名、上次同步时间
     pub gear_geom: Option<(i32, i32, u32, u32)>,
     /// 出装窗高度（CSS px）：由页面实测内容上报，字体/DPI 不同也不会切字
@@ -88,6 +90,7 @@ impl Default for Engine {
             hero_geom: None,
             items_pending: None,
             weak_count: 0,
+            hide_hint_misses: 0,
             gear_geom: None,
             gear_h_css: GEAR_H_CSS,
             gear_sig: None,
@@ -414,7 +417,54 @@ fn analyze(img: &RgbImage) -> Crop {
     Crop { img: img.clone(), mean, std: var.sqrt(), gold: gold as f32 / n as f32 }
 }
 
-/// 是否像"三选一"界面：三块区域里至少两块含一定比例的亮金色文字
+/// 判定失败时把三张裁剪图 + 整屏存到 debug 目录。
+/// 排障用：直接看图就知道裁剪框偏了多少、OCR 到底收到了什么。
+fn dump_offer_failure(crops: &[Crop], raws: &[(String, f64)]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_DUMP: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    // 同一失败现场最多 5 秒存一次，避免战斗画面把磁盘写满。
+    if now.saturating_sub(LAST_DUMP.load(Ordering::Relaxed)) < 5_000 {
+        return;
+    }
+    LAST_DUMP.store(now, Ordering::Relaxed);
+
+    let dir = crate::config::data_dir().join("debug").join("offer");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    // 固定文件覆盖写：保留最近一次现场，另外用时间戳存一份，便于区分多次刷新。
+    let stamped = dir.join(now.to_string());
+    let _ = std::fs::create_dir_all(&stamped);
+    for (i, c) in crops.iter().enumerate() {
+        if let Some(buf) = image::RgbImage::from_raw(c.img.width, c.img.height, c.img.data.clone()) {
+            let name = format!("crop{}.png", i);
+            let _ = buf.save(dir.join(&name));
+            let _ = buf.save(stamped.join(&name));
+            // 同时保存送进 OCR 的预处理图，方便区分「裁歪了」与「OCR 没认好」。
+            let p = preprocess(&c.img, None);
+            let name = format!("pre{}.png", i);
+            let _ = save_gray_png(&p.gray_preview, p.width, p.height, &dir.join(&name));
+            let _ = save_gray_png(&p.gray_preview, p.width, p.height, &stamped.join(&name));
+        }
+    }
+    if !raws.is_empty() {
+        let text = raws.iter().enumerate().map(|(i, (t, s))| format!("槽{}: {} (匹配分 {:.1})", i, t, s)).collect::<Vec<_>>().join("\n");
+        let _ = std::fs::write(dir.join("ocr.txt"), &text);
+        let _ = std::fs::write(stamped.join("ocr.txt"), &text);
+    }
+    if let Some((x, y, w, h)) = capture::game_client_rect() {
+        if let Ok(full) = capture::capture_rect(x, y, w, h) {
+            if let Some(img) = image::RgbImage::from_raw(full.width, full.height, full.data) {
+                let _ = img.save(dir.join("full.png"));
+                let _ = img.save(stamped.join("full.png"));
+            }
+        }
+    }
+    log::info!("三选一判定失败，裁剪图/整屏/OCR 已存 {}", dir.display());
+}
+
+/// 是否像"三选一"界面：三块区域里至少两块含一定比例的亮金色文字。
 /// （允许其中一张被遮挡或过渡动画中偏暗；最终还要 matched>=2 才显示，误报有二次拦截）
 fn looks_like_offer(crops: &[Crop]) -> bool {
     if crops.len() != 3 {
@@ -496,6 +546,36 @@ pub fn force_tick(app: &tauri::AppHandle) -> Result<Recommendation> {
     run_cycle(app, &state, &s, true).ok_or_else(|| anyhow::anyhow!("未检测到三选一界面（截图区域无文字特征）"))
 }
 
+/// 下方「隐藏海克斯」框还在，说明这一轮海克斯选择流程尚未结束。
+/// 只在卡片已经消失后做一次 OCR，避免每 300ms 全屏识别。
+fn hide_hint_visible(state: &Shared) -> bool {
+    let Some((rx, ry, rw, rh)) = capture::game_client_rect() else { return false; };
+    let x = rx + (rw as f32 * 0.18).round() as i32;
+    let y = ry + (rh as f32 * 0.72).round() as i32;
+    let w = (rw as f32 * 0.64).round().max(320.0) as i32;
+    let h = (rh as f32 * 0.22).round().max(90.0) as i32;
+    let Ok(img) = capture::capture_rect(x, y, w, h) else { return false; };
+    let p = preprocess(&img, None);
+    if state.ocr.lock().map(|g| g.is_none()).unwrap_or(true) {
+        if let Ok(mut g) = state.ocr.lock() {
+            if g.is_none() {
+                if let Ok(e) = load_engine() { *g = Some(e); }
+            }
+        }
+    }
+    let Ok(mut guard) = state.ocr.lock() else { return false; };
+    let Some(engine) = guard.as_mut() else { return false; };
+    let Ok(r) = engine.recognize(&p) else { return false; };
+    let t: String = r.text.chars().filter(|c| !c.is_whitespace()).collect();
+    (t.contains("隐藏") && t.contains("海克斯")) || t.contains("隐藏海克斯")
+}
+
+/// 选人浮层已在后台轮询 LCU；借它的结果判断当前是否真的在大乱斗对局里。
+fn in_aram_game() -> bool {
+    let p = crate::picker::snapshot();
+    p.phase == "InProgress" && (p.mode == "大乱斗" || p.mode == "极地大乱斗")
+}
+
 fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) -> Option<Recommendation> {
     // 临时隐藏
     {
@@ -549,6 +629,25 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             }
         }
     }
+    // 检测器漏检兜底：刷新海克斯时的重抽动画常让 ONNX 只吐 0~2 个点。
+    // 三张卡在客户端里永远横向三等分，按等分中心裁比写死 1080p 坐标稳；
+    // 只在确认处于大乱斗对局时启用，避免大厅/战斗画面误判。
+    if crops.is_empty() && !custom && in_aram_game() {
+        if let Some((rx, ry, rw, rh)) = capture::game_client_rect() {
+            let fw = (((rw as f32 / 3.0) * 0.82).round().max(260.0).min(560.0) as i32).min(rw);
+            let fh = (((rh as f32) * 0.062).round().max(52.0).min(86.0) as i32).min(rh);
+            let cy = (rh as f32 * 0.425).round() as i32;
+            for i in 0..3 {
+                let cx = ((rw as f32 * (i as f32 + 0.5) / 3.0).round() as i32).min(rw - fw / 2);
+                if let Ok(img) = capture::capture_rect(rx + cx - fw / 2, ry + cy - fh / 2, fw, fh) {
+                    crops.push(analyze(&img));
+                }
+            }
+            if !crops.is_empty() {
+                diag3(format!("检测器漏检，按三等分兜底裁 {} 块（{}×{}）", crops.len(), rw, rh));
+            }
+        }
+    }
 
     if !looks_like_offer(&crops) {
         // 不是三选一，先看看是不是选人界面（左侧 5 行英雄名）：命中 ≥3 个就展示英雄胜率
@@ -557,6 +656,13 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             e.miss_count = e.miss_count.saturating_add(1);
             e.miss_count
         };
+        // 首次失败时留证。检测器返回 0 卡时 crops 为空，但 LCU 已在大乱斗选人阶段，
+        // 仍要存整屏，才能看到卡牌实际位于哪里（不能只依赖写死坐标）。
+        let meaningful = crops.iter().any(|c| c.std > 8.0 && c.gold > 0.0005);
+        let in_champ_select = crate::picker::snapshot().phase == "ChampSelect";
+        if n == 1 && s.dump_offer_crops && (meaningful || in_champ_select) {
+            dump_offer_failure(&crops, &[]);
+        }
         if n == 1 || n % 4 == 0 {
             if try_hero_list(app, state, s, ox, oy, game_scale) {
                 // 命中后不要立刻重扫：间隔 3 轮（约 750ms）再看一次，降低 CPU
@@ -573,8 +679,18 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                 .collect();
             log::info!("未通过三选一判定（连续 {} 次）: {}", e.miss_count, detail.join(" | "));
         }
-        // 三卡消失后 3 帧（约 0.75s）就收起叠加层，选完符文不该继续挂在屏幕上看
-        if e.miss_count >= 3 {
+        // 推荐要一直挂到本轮海克斯选完。选完的判据是「海克斯卡没了」且
+        // 「下方隐藏海克斯的框也没了」；刷新动画期间后者仍在，所以不会误收。
+        let hint = hide_hint_visible(state);
+        e.hide_hint_misses = if hint { 0 } else { e.hide_hint_misses.saturating_add(1) };
+        let snap = crate::picker::snapshot();
+        // 只认这些明确的「已离开对局」状态；预览用的 ChampSelect 不该误伤当前推荐。
+        let game_left = matches!(
+            snap.phase.as_str(),
+            "Lobby" | "Matchmaking" | "WaitingForStats" | "PreEndGame" | "EndOfGame" | "TerminatedInGame"
+        );
+        let pick_done = e.miss_count >= 3 && e.hide_hint_misses >= 3;
+        if game_left || pick_done {
             let was_hero = e.hero_mode;
             if e.in_round {
                 e.in_round = false;
@@ -743,7 +859,13 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         let weak = e.weak_count;
         e.status = format!("识别中 {} · OCR {:.0}ms", outcome.summary(), ocr_ms);
         if weak == 6 {
-            // 连续 6 次（约 1.5 秒）都没确认：清掉旧卡，别让上一轮结果假装有效
+            // 连续 6 次（约 1.5 秒）都没确认：清掉旧卡，别让上一轮结果假装有效。
+            // 这是「图已找到但 OCR/匹配失败」的现场，与检测器找不到卡分开留证。
+            if s.dump_offer_crops {
+                drop(e);
+                dump_offer_failure(&crops, &raws);
+                e = state.engine.lock().unwrap();
+            }
             e.status = "三选一识别失败，正在重试…".into();
             e.last_payload = None;
             e.last_sig = None;

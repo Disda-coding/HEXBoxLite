@@ -1,1205 +1,1376 @@
 {
  "patch": "",
- "generatedAt": "2026-12-03T15:52:46Z",
+ "generatedAt": "2026-12-03T16:09:31Z",
  "source": "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/zh_cn/v1/cherry-augments.json",
  "count": 171,
  "augments": [
   {
-   "name_id": "ARAM_ADAPt",
-   "name": "物理转魔法",
-   "name_en": "ADAPt",
-   "rarity": "silver",
-   "id": 1205
-  },
-  {
-   "name_id": "ARAM_AllForYou",
-   "name": "全心为你",
-   "name_en": "All For You",
-   "rarity": "gold",
-   "id": 1141
-  },
-  {
-   "name_id": "ARAM_ApexInventor",
-   "name": "尖端发明家",
-   "name_en": "Apex Inventor",
-   "rarity": "gold",
-   "id": 1002
-  },
-  {
-   "name_id": "ARAM_Archmage",
-   "name": "大法师",
-   "name_en": "Archmage",
-   "rarity": "prismatic",
-   "id": 2087
-  },
-  {
-   "name_id": "ARAM_BacktoBasics",
-   "name": "回归基本功",
-   "name_en": "Back To Basics",
-   "rarity": "prismatic",
-   "id": 1004
-  },
-  {
-   "name_id": "ARAM_BangBang",
-   "name": "狙神飞星",
-   "name_en": "From Downtown",
-   "rarity": "gold",
-   "id": 2103
-  },
-  {
-   "name_id": "ARAM_BigBrain",
-   "name": "超强大脑",
-   "name_en": "Big Brain",
-   "rarity": "gold",
-   "id": 1180
-  },
-  {
-   "name_id": "ARAM_BladeWaltz",
-   "name": "利刃华尔兹",
-   "name_en": "Blade Waltz",
-   "rarity": "prismatic",
-   "id": 1006
-  },
-  {
-   "name_id": "ARAM_BluntForce",
-   "name": "大力",
-   "name_en": "Blunt Force",
-   "rarity": "silver",
-   "id": 1007
-  },
-  {
-   "name_id": "ARAM_BreadAndButter",
-   "name": "面包和黄油",
-   "name_en": "Bread And Butter",
-   "rarity": "gold",
-   "id": 1103
-  },
-  {
-   "name_id": "ARAM_BreadAndCheese",
-   "name": "面包和奶酪",
-   "name_en": "Bread and Cheese",
-   "rarity": "gold",
-   "id": 1151
-  },
-  {
-   "name_id": "ARAM_BreadAndJam",
-   "name": "面包和果酱",
-   "name_en": "Bread And Jam",
-   "rarity": "gold",
-   "id": 1150
-  },
-  {
-   "name_id": "ARAM_BuffBuddies",
-   "name": "霸符兄弟",
-   "name_en": "Buff Buddies",
-   "rarity": "silver",
-   "id": 1009
-  },
-  {
-   "name_id": "ARAM_CantTouchThis",
-   "name": "你摸不到",
-   "name_en": "Can't Touch This",
-   "rarity": "prismatic",
-   "id": 1011
-  },
-  {
-   "name_id": "ARAM_CelestialBody",
-   "name": "星界躯体",
-   "name_en": "Celestial Body",
-   "rarity": "gold",
-   "id": 1013
-  },
-  {
-   "name_id": "ARAM_Cerberus",
-   "name": "地狱三头犬",
-   "name_en": "Cerberus",
-   "rarity": "prismatic",
-   "id": 1397
-  },
-  {
-   "name_id": "ARAM_CircleofDeath",
-   "name": "死亡之环",
-   "name_en": "Circle of Death",
-   "rarity": "prismatic",
-   "id": 1015
-  },
-  {
-   "name_id": "ARAM_ClownCollege",
-   "name": "小丑学院",
-   "name_en": "Clown College",
-   "rarity": "prismatic",
-   "id": 1310
-  },
-  {
-   "name_id": "ARAM_CourageoftheColossus",
-   "name": "巨像的勇气",
-   "name_en": "Courage of the Colossus",
-   "rarity": "prismatic",
-   "id": 1018
-  },
-  {
-   "name_id": "ARAM_CrackOpenThatEgg",
-   "name": "砸开那颗蛋",
-   "name_en": "Crack Open That Egg",
-   "rarity": "silver",
-   "id": 1418
-  },
-  {
-   "name_id": "ARAM_CriticalHealing",
-   "name": "会心治疗",
-   "name_en": "Critical Healing",
-   "rarity": "gold",
-   "id": 1118
-  },
-  {
-   "name_id": "ARAM_Cruelty",
-   "name": "残忍",
-   "name_en": "Cruelty",
-   "rarity": "prismatic",
-   "id": 1323
-  },
-  {
-   "name_id": "ARAM_Dashing",
-   "name": "全凭身法",
-   "name_en": "Dashing",
-   "rarity": "prismatic",
-   "id": 1019
-  },
-  {
-   "name_id": "ARAM_DawnbringersResolve",
-   "name": "黎明使者的坚决",
-   "name_en": "Dawnbringer's Resolve",
-   "rarity": "gold",
-   "id": 1020
-  },
-  {
-   "name_id": "ARAM_Deft",
-   "name": "灵巧",
-   "name_en": "Deft",
-   "rarity": "silver",
-   "id": 1022
-  },
-  {
-   "name_id": "ARAM_DemonsDance",
-   "name": "魔鬼之舞",
-   "name_en": "Demon's Dance",
-   "rarity": "gold",
-   "id": 1023
-  },
-  {
-   "name_id": "ARAM_DiveBomber",
-   "name": "俯冲轰炸",
-   "name_en": "Dive Bomber",
-   "rarity": "silver",
-   "id": 1025
-  },
-  {
-   "name_id": "ARAM_DivineDomain",
-   "name": "飞升仪式",
-   "name_en": "Rite of Ascension",
-   "rarity": "prismatic",
-   "id": 2099
-  },
-  {
-   "name_id": "ARAM_DivineIntervention",
-   "name": "神圣干预",
-   "name_en": "Divine Intervention",
-   "rarity": "gold",
-   "id": 1301
-  },
-  {
-   "name_id": "ARAM_DontBlink",
-   "name": "唯快不破",
-   "name_en": "Don't Blink",
-   "rarity": "silver",
-   "id": 1026
-  },
-  {
-   "name_id": "ARAM_DoubleTap",
-   "name": "双发快射",
-   "name_en": "Double Tap",
-   "rarity": "prismatic",
-   "id": 2010
-  },
-  {
-   "name_id": "ARAM_DrawYourSword",
-   "name": "亮出你的剑",
-   "name_en": "Draw Your Sword",
-   "rarity": "prismatic",
-   "id": 1134
-  },
-  {
-   "name_id": "ARAM_DropBear",
-   "name": "空投熊",
-   "name_en": "DropBear",
-   "rarity": "prismatic",
-   "id": 2031
-  },
-  {
-   "name_id": "ARAM_Dropkick",
-   "name": "飞身踢",
-   "name_en": "Dropkick",
-   "rarity": "prismatic",
-   "id": 2006
-  },
-  {
-   "name_id": "ARAM_DualWield",
-   "name": "双刀流",
-   "name_en": "Dual Wield",
-   "rarity": "prismatic",
-   "id": 1225
-  },
-  {
-   "name_id": "ARAM_Earthwake",
-   "name": "大地苏醒",
-   "name_en": "Earthwake",
-   "rarity": "prismatic",
-   "id": 1027
-  },
-  {
-   "name_id": "ARAM_EmpoweredByTheFaithful",
-   "name": "信念者的强化",
-   "name_en": "Empowered By The Faithful",
-   "rarity": "prismatic",
-   "id": 2004
-  },
-  {
-   "name_id": "ARAM_EndlessHunt",
-   "name": "吃过路兵",
-   "name_en": "En Passant",
-   "rarity": "prismatic",
-   "id": 2098
-  },
-  {
-   "name_id": "ARAM_Erosion",
-   "name": "侵蚀",
-   "name_en": "Erosion",
-   "rarity": "silver",
-   "id": 1028
-  },
-  {
-   "name_id": "ARAM_EtherealWeapon",
-   "name": "虚幻武器",
-   "name_en": "Ethereal Weapon",
-   "rarity": "gold",
-   "id": 1029
-  },
-  {
-   "name_id": "ARAM_Eureka",
-   "name": "尤里卡",
-   "name_en": "Eureka",
-   "rarity": "prismatic",
-   "id": 1030
-  },
-  {
-   "name_id": "ARAM_Executioner",
-   "name": "裁决使",
-   "name_en": "Executioner",
-   "rarity": "gold",
-   "id": 1032
-  },
-  {
-   "name_id": "ARAM_FanTheHammer",
-   "name": "连拨击锤",
-   "name_en": "Fan The Hammer",
-   "rarity": "prismatic",
-   "id": 1220
-  },
-  {
-   "name_id": "ARAM_FeeltheBurn",
-   "name": "感受燃烧",
-   "name_en": "Feel the Burn",
-   "rarity": "prismatic",
-   "id": 1035
-  },
-  {
-   "name_id": "ARAM_FeyMagic",
-   "name": "精怪魔法",
-   "name_en": "Fey Magic",
-   "rarity": "prismatic",
-   "id": 1194
-  },
-  {
-   "name_id": "ARAM_Firebrand",
-   "name": "火上浇油",
-   "name_en": "Firebrand",
-   "rarity": "gold",
-   "id": 1036
-  },
-  {
-   "name_id": "ARAM_Firefox",
-   "name": "火狐",
-   "name_en": "FireFox",
-   "rarity": "silver",
-   "id": 1308
-  },
-  {
-   "name_id": "ARAM_FirstAidKit",
-   "name": "急救用具",
-   "name_en": "First-Aid Kit",
-   "rarity": "silver",
-   "id": 1037
-  },
-  {
-   "name_id": "ARAM_Flashbang",
-   "name": "闪光弹",
-   "name_en": "Flashbang",
-   "rarity": "silver",
-   "id": 1187
-  },
-  {
-   "name_id": "ARAM_Flashy",
-   "name": "闪现向前",
-   "name_en": "Flashy",
-   "rarity": "gold",
-   "id": 1116
-  },
-  {
-   "name_id": "ARAM_FromBeginningToEnd",
-   "name": "有始有终",
-   "name_en": "From Beginning To End",
-   "rarity": "gold",
-   "id": 1038
-  },
-  {
-   "name_id": "ARAM_FrostWraith",
-   "name": "冰霜 幽灵",
-   "name_en": "Frost Wraith",
-   "rarity": "silver",
-   "id": 1039
-  },
-  {
-   "name_id": "ARAM_GetExcited",
-   "name": "罪恶快感",
-   "name_en": "Get Excited!",
-   "rarity": "gold",
-   "id": 1322
-  },
-  {
-   "name_id": "ARAM_GiantSlayer",
-   "name": "巨人杀手",
-   "name_en": "Giant Slayer",
-   "rarity": "prismatic",
-   "id": 1195
-  },
-  {
-   "name_id": "ARAM_Goliath",
-   "name": "歌利亚巨人",
-   "name_en": "Goliath",
-   "rarity": "prismatic",
-   "id": 1041
-  },
-  {
-   "name_id": "ARAM_Goredrink",
-   "name": "渴血",
-   "name_en": "Goredrink",
-   "rarity": "silver",
-   "id": 1138
-  },
-  {
-   "name_id": "ARAM_GuiltyPleasure",
-   "name": "恶趣味",
-   "name_en": "Guilty Pleasure",
-   "rarity": "silver",
-   "id": 1042
-  },
-  {
-   "name_id": "ARAM_HeavyHitter",
-   "name": "重量级打击手",
-   "name_en": "Heavy Hitter",
-   "rarity": "silver",
-   "id": 1181
-  },
-  {
-   "name_id": "ARAM_Hellbent",
-   "name": "濒死悟道",
-   "name_en": "Hellbent",
-   "rarity": "prismatic",
-   "id": 2107
-  },
-  {
-   "name_id": "ARAM_HighRoller",
-   "name": "掷骰狂人",
-   "name_en": "High Roller",
-   "rarity": "prismatic",
-   "id": 2095
-  },
-  {
-   "name_id": "ARAM_HolyFire",
-   "name": "圣火",
-   "name_en": "Holy Fire",
-   "rarity": "gold",
-   "id": 1198
-  },
-  {
-   "name_id": "ARAM_Homeguard",
-   "name": "家园卫士",
-   "name_en": "Homeguard",
-   "rarity": "silver",
-   "id": 1105
-  },
-  {
-   "name_id": "ARAM_IceCold",
-   "name": "冰寒",
-   "name_en": "Ice Cold",
-   "rarity": "silver",
-   "id": 1044
-  },
-  {
+   "id": 1001,
    "name_id": "ARAM_ImTheJuggernaut",
    "name": "泰坦的坚决",
    "name_en": "Titan's Resolve",
    "rarity": "prismatic",
-   "id": 1001
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/IAmTheJuggernaut_large.png"
   },
   {
-   "name_id": "ARAM_Impassable",
-   "name": "不动如山",
-   "name_en": "Impassable",
+   "id": 1002,
+   "name_id": "ARAM_ApexInventor",
+   "name": "尖端发明家",
+   "name_en": "Apex Inventor",
    "rarity": "gold",
-   "id": 1149
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ApexInventor_large.png"
   },
   {
-   "name_id": "ARAM_InfernalConduit",
-   "name": "炼狱导管",
-   "name_en": "Infernal Conduit",
+   "id": 1004,
+   "name_id": "ARAM_BacktoBasics",
+   "name": "回归基本功",
+   "name_en": "Back To Basics",
    "rarity": "prismatic",
-   "id": 1045
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/BackToBasics_large.png"
   },
   {
-   "name_id": "ARAM_InfernalSoul",
-   "name": "炼狱龙魂",
-   "name_en": "Infernal Soul",
-   "rarity": "silver",
-   "id": 1046
-  },
-  {
-   "name_id": "ARAM_InfernoTriggered",
-   "name": "扳机炼狱",
-   "name_en": "Triggered Inferno",
-   "rarity": "prismatic",
-   "id": 2005
-  },
-  {
-   "name_id": "ARAM_ItsCritical",
-   "name": "关键暴击",
-   "name_en": "It's Critical",
-   "rarity": "gold",
-   "id": 1047
-  },
-  {
-   "name_id": "ARAM_ItsKillingTime",
-   "name": "杀戮时间到了",
-   "name_en": "It's Killing Time",
-   "rarity": "gold",
-   "id": 1211
-  },
-  {
-   "name_id": "ARAM_JeweledGauntlet",
-   "name": "珠光护手",
-   "name_en": "Jeweled Gauntlet",
-   "rarity": "prismatic",
-   "id": 1048
-  },
-  {
-   "name_id": "ARAM_Juiced",
-   "name": "注魔",
-   "name_en": "Juiced",
-   "rarity": "silver",
-   "id": 2016
-  },
-  {
-   "name_id": "ARAM_KeystoneConjurer",
-   "name": "基石法师",
-   "name_en": "Keystone Conjurer",
-   "rarity": "gold",
-   "id": 1050
-  },
-  {
-   "name_id": "ARAM_LegDay",
-   "name": "练腿日",
-   "name_en": "Leg Day",
-   "rarity": "silver",
-   "id": 1305
-  },
-  {
-   "name_id": "ARAM_LightemUp",
-   "name": "点亮他们！",
-   "name_en": "Light 'Em Up!",
-   "rarity": "silver",
-   "id": 1051
-  },
-  {
-   "name_id": "ARAM_LightningStrikes",
-   "name": "闪电打击",
-   "name_en": "Lightning Strikes",
-   "rarity": "gold",
-   "id": 1052
-  },
-  {
-   "name_id": "ARAM_LittleDevil",
-   "name": "你肩上的恶魔",
-   "name_en": "Devil on Your Shoulder",
-   "rarity": "prismatic",
-   "id": 2007
-  },
-  {
-   "name_id": "ARAM_MadScientist",
-   "name": "科学狂人",
-   "name_en": "Mad Scientist",
-   "rarity": "prismatic",
-   "id": 1053
-  },
-  {
-   "name_id": "ARAM_MagicMissile",
-   "name": "魔法飞弹",
-   "name_en": "Magic Missile",
-   "rarity": "gold",
-   "id": 1133
-  },
-  {
-   "name_id": "ARAM_Marksmage",
-   "name": "神射法师",
-   "name_en": "Marksmage",
-   "rarity": "gold",
-   "id": 1129
-  },
-  {
-   "name_id": "ARAM_MasterofDuality",
-   "name": "物法皆修",
-   "name_en": "Master of Duality",
-   "rarity": "prismatic",
-   "id": 1054
-  },
-  {
-   "name_id": "ARAM_MindtoMatter",
-   "name": "由心及物",
-   "name_en": "Mind to Matter",
-   "rarity": "silver",
-   "id": 1056
-  },
-  {
-   "name_id": "ARAM_Minionmancer",
-   "name": "仆从大师",
-   "name_en": "Minionmancer",
-   "rarity": "gold",
-   "id": 1104
-  },
-  {
-   "name_id": "ARAM_MissingPingAugment",
-   "name": "？？？",
-   "name_en": "???",
-   "rarity": "prismatic",
-   "id": 1424
-  },
-  {
-   "name_id": "ARAM_MountainSoul",
-   "name": "山脉龙魂",
-   "name_en": "Mountain Soul",
-   "rarity": "silver",
-   "id": 1057
-  },
-  {
-   "name_id": "ARAM_Multishot",
-   "name": "多重射击",
-   "name_en": "Multishot",
-   "rarity": "prismatic",
-   "id": 2055
-  },
-  {
-   "name_id": "ARAM_MysticPunch",
-   "name": "秘术冲拳",
-   "name_en": "Mystic Punch",
-   "rarity": "prismatic",
-   "id": 1058
-  },
-  {
-   "name_id": "ARAM_OceanSoul",
-   "name": "海洋龙魂",
-   "name_en": "Ocean Soul",
-   "rarity": "silver",
-   "id": 1060
-  },
-  {
-   "name_id": "ARAM_OkBoomerang",
-   "name": "回力OK镖",
-   "name_en": "Ok Boomerang",
-   "rarity": "gold",
-   "id": 1061
-  },
-  {
-   "name_id": "ARAM_OmniSoul",
-   "name": "全能龙魂",
-   "name_en": "Omni Soul",
-   "rarity": "prismatic",
-   "id": 1062
-  },
-  {
-   "name_id": "ARAM_OrbitalLaser_Active",
-   "name": "轨道镭射",
-   "name_en": "Orbital Laser",
-   "rarity": "prismatic",
-   "id": 1208
-  },
-  {
-   "name_id": "ARAM_OutlawsGrit",
-   "name": "狂徒豪气",
-   "name_en": "Outlaw's Grit",
-   "rarity": "gold",
-   "id": 1063
-  },
-  {
-   "name_id": "ARAM_Overflow",
-   "name": "溢流",
-   "name_en": "Overflow",
-   "rarity": "gold",
-   "id": 1311
-  },
-  {
-   "name_id": "ARAM_PandorasBox",
-   "name": "潘朵拉的盒子",
-   "name_en": "Pandora's Box",
-   "rarity": "prismatic",
-   "id": 12317
-  },
-  {
-   "name_id": "ARAM_Perseverance",
-   "name": "坚韧",
-   "name_en": "Perseverance",
-   "rarity": "gold",
-   "id": 1064
-  },
-  {
-   "name_id": "ARAM_PhenomenalEvil",
-   "name": "超凡邪恶",
-   "name_en": "Phenomenal Evil",
-   "rarity": "gold",
-   "id": 1390
-  },
-  {
-   "name_id": "ARAM_PoroKing",
-   "name": "魄罗之王的弹跳",
-   "name_en": "Bounce of the Poro King",
-   "rarity": "prismatic",
-   "id": 2003
-  },
-  {
-   "name_id": "ARAM_Poro_Blast",
-   "name": "魄罗爆破手",
-   "name_en": "Poro Blaster",
-   "rarity": "gold",
-   "id": 1409
-  },
-  {
-   "name_id": "ARAM_ProteinShake",
-   "name": "蛋白粉奶昔",
-   "name_en": "Protein Shake",
-   "rarity": "prismatic",
-   "id": 1324
-  },
-  {
-   "name_id": "ARAM_Purist_Caster",
-   "name": "纯粹主义者 - 术师",
-   "name_en": "Purist - Caster",
-   "rarity": "silver",
-   "id": 2018
-  },
-  {
-   "name_id": "ARAM_QuantumComputing",
-   "name": "量子计算",
-   "name_en": "Quantum Computing",
-   "rarity": "prismatic",
-   "id": 1066
-  },
-  {
-   "name_id": "ARAM_Quest_SteelYourHeart",
-   "name": "钢化你心",
-   "name_en": "Steel Your Heart",
-   "rarity": "gold",
-   "id": 1152
-  },
-  {
-   "name_id": "ARAM_Quest_UrfsChampion",
-   "name": "海牛阿福的勇士",
-   "name_en": "Urf's Champion",
-   "rarity": "prismatic",
-   "id": 1154
-  },
-  {
-   "name_id": "ARAM_Quest_VoidImmolation",
-   "name": "艾卡西亚的陷落",
-   "name_en": "Icathia's Fall",
-   "rarity": "prismatic",
-   "id": 1361
-  },
-  {
-   "name_id": "ARAM_Quest_WoogletsWitchcap",
-   "name": "沃格勒特的巫师帽",
-   "name_en": "Wooglet's Witchcap",
-   "rarity": "prismatic",
-   "id": 1156
-  },
-  {
-   "name_id": "ARAM_Quickstep",
-   "name": "快步",
-   "name_en": "Quickstep",
-   "rarity": "gold",
-   "id": 2064
-  },
-  {
-   "name_id": "ARAM_RabbleRousing",
-   "name": "活力焕发",
-   "name_en": "Rejuvenation",
-   "rarity": "gold",
-   "id": 1067
-  },
-  {
-   "name_id": "ARAM_Recall",
-   "name": "作弊：我能回城！",
-   "name_en": "Cheating",
-   "rarity": "gold",
-   "id": 1313
-  },
-  {
-   "name_id": "ARAM_Recursion",
-   "name": "循环往复",
-   "name_en": "Recursion",
-   "rarity": "gold",
-   "id": 1068
-  },
-  {
-   "name_id": "ARAM_Repulsor",
-   "name": "退敌力场",
-   "name_en": "Repulsor",
-   "rarity": "silver",
-   "id": 1069
-  },
-  {
-   "name_id": "ARAM_RestlessRestoration",
-   "name": "无休回复",
-   "name_en": "Restless Restoration",
-   "rarity": "gold",
-   "id": 1070
-  },
-  {
-   "name_id": "ARAM_ScopedWeapons",
-   "name": "万用瞄准镜",
-   "name_en": "Scoped Weapons",
-   "rarity": "silver",
-   "id": 1170
-  },
-  {
-   "name_id": "ARAM_ScopierWeapons",
-   "name": "更万用的瞄准镜",
-   "name_en": "Scopier Weapons",
-   "rarity": "gold",
-   "id": 1071
-  },
-  {
-   "name_id": "ARAM_ScopiestWeapons",
-   "name": "最万用的瞄准镜",
-   "name_en": "Scopiest Weapons",
-   "rarity": "prismatic",
-   "id": 1115
-  },
-  {
-   "name_id": "ARAM_SearingDawn",
-   "name": "炽烈黎明",
-   "name_en": "Searing Dawn",
-   "rarity": "gold",
-   "id": 1072
-  },
-  {
-   "name_id": "ARAM_SelfDestruct",
-   "name": "自我毁灭",
-   "name_en": "Self Destruct",
-   "rarity": "silver",
-   "id": 1108
-  },
-  {
-   "name_id": "ARAM_ShadowRunner",
-   "name": "暗影疾奔",
-   "name_en": "Shadow Runner",
-   "rarity": "silver",
-   "id": 1073
-  },
-  {
-   "name_id": "ARAM_ShrinkRay",
-   "name": "缩小射线",
-   "name_en": "Shrink Ray",
-   "rarity": "gold",
-   "id": 1074
-  },
-  {
-   "name_id": "ARAM_SkilledSniper",
-   "name": "老练狙神",
-   "name_en": "Skilled Sniper",
-   "rarity": "gold",
-   "id": 1113
-  },
-  {
-   "name_id": "ARAM_SlapAround",
-   "name": "扇巴掌",
-   "name_en": "Slap Around",
-   "rarity": "silver",
-   "id": 1136
-  },
-  {
-   "name_id": "ARAM_SlimeTime",
-   "name": "史莱姆时间",
-   "name_en": "Slime Time",
-   "rarity": "silver",
-   "id": 3262
-  },
-  {
-   "name_id": "ARAM_SlowAndSteady",
-   "name": "一板一眼",
-   "name_en": "Slow And Steady",
-   "rarity": "gold",
-   "id": 1250
-  },
-  {
-   "name_id": "ARAM_SlowCooker",
-   "name": "慢炖",
-   "name_en": "Slow Cooker",
-   "rarity": "prismatic",
-   "id": 1075
-  },
-  {
-   "name_id": "ARAM_Snowday",
-   "name": "下雪天",
-   "name_en": "Snowday",
-   "rarity": "silver",
-   "id": 2088
-  },
-  {
-   "name_id": "ARAM_SonicBoom",
-   "name": "天音爆",
-   "name_en": "Sonic Boom",
-   "rarity": "silver",
-   "id": 1076
-  },
-  {
-   "name_id": "ARAM_SoulSiphon",
-   "name": "灵魂虹吸",
-   "name_en": "Soul Siphon",
-   "rarity": "gold",
-   "id": 1077
-  },
-  {
-   "name_id": "ARAM_SpecializedRecursion",
-   "name": "急速之追求",
-   "name_en": "Pursuit of Haste",
-   "rarity": "gold",
-   "id": 2100
-  },
-  {
-   "name_id": "ARAM_SpeedDemon",
-   "name": "速度恶魔",
-   "name_en": "Speed Demon",
-   "rarity": "silver",
-   "id": 1405
-  },
-  {
-   "name_id": "ARAM_SpinToWin",
-   "name": "旋转至胜",
-   "name_en": "Spin To Win",
-   "rarity": "silver",
-   "id": 1214
-  },
-  {
-   "name_id": "ARAM_SpiritBomb",
-   "name": "灵魄炸弹",
-   "name_en": "Spirit Bomb",
-   "rarity": "prismatic",
-   "id": 2104
-  },
-  {
-   "name_id": "ARAM_SpiritualPurification",
-   "name": "心灵净化",
-   "name_en": "Spiritual Purification",
-   "rarity": "gold",
-   "id": 1345
-  },
-  {
-   "name_id": "ARAM_StackosaurusRex",
-   "name": "叠角龙",
-   "name_en": "Stackosaurus Rex",
-   "rarity": "silver",
-   "id": 1204
-  },
-  {
-   "name_id": "ARAM_Stats",
-   "name": "属性！",
-   "name_en": "Stats!",
-   "rarity": "silver",
-   "id": 1404
-  },
-  {
-   "name_id": "ARAM_StatsOnStats",
-   "name": "属性叠属性！",
-   "name_en": "Stats on Stats!",
-   "rarity": "gold",
-   "id": 1403
-  },
-  {
-   "name_id": "ARAM_StatsOnStatsOnStats",
-   "name": "属性叠属性叠属性！",
-   "name_en": "Stats on Stats on Stats!",
-   "rarity": "prismatic",
-   "id": 1402
-  },
-  {
-   "name_id": "ARAM_StuckInHereWithMe",
-   "name": "和我一起困在这里",
-   "name_en": "Stuck In Here With Me",
-   "rarity": "prismatic",
-   "id": 1413
-  },
-  {
-   "name_id": "ARAM_SustainingStrike",
-   "name": "虹吸",
-   "name_en": "Siphon",
-   "rarity": "silver",
-   "id": 2073
-  },
-  {
-   "name_id": "ARAM_SymphonyofWar",
-   "name": "战争交响乐",
-   "name_en": "Symphony of War",
-   "rarity": "prismatic",
-   "id": 1079
-  },
-  {
-   "name_id": "ARAM_TankEngine",
-   "name": "坦克引擎",
-   "name_en": "Tank Engine",
-   "rarity": "gold",
-   "id": 1353
-  },
-  {
-   "name_id": "ARAM_TankItOrLeaveIt",
-   "name": "会心防御",
-   "name_en": "Tank It Or Leave It",
-   "rarity": "silver",
-   "id": 1080
-  },
-  {
-   "name_id": "ARAM_TapDancer",
-   "name": "踢踏舞",
-   "name_en": "Tap Dancer",
-   "rarity": "prismatic",
-   "id": 1081
-  },
-  {
-   "name_id": "ARAM_Terror",
-   "name": "惊惧",
-   "name_en": "Terror",
-   "rarity": "gold",
-   "id": 2065
-  },
-  {
-   "name_id": "ARAM_TheBrutalizer",
-   "name": "残暴之力",
-   "name_en": "The Brutalizer",
-   "rarity": "silver",
-   "id": 1082
-  },
-  {
-   "name_id": "ARAM_ThreadtheNeedle",
-   "name": "穿针引线",
-   "name_en": "Thread the Needle",
-   "rarity": "gold",
-   "id": 1084
-  },
-  {
-   "name_id": "ARAM_Tormentor",
-   "name": "折磨者",
-   "name_en": "Tormentor",
-   "rarity": "silver",
-   "id": 1085
-  },
-  {
-   "name_id": "ARAM_TransmuteChaos",
-   "name": "质变：混沌",
-   "name_en": "Transmute: Chaos",
-   "rarity": "prismatic",
-   "id": 1243
-  },
-  {
-   "name_id": "ARAM_TransmuteGold",
-   "name": "质变：黄金阶",
-   "name_en": "Transmute: Gold",
-   "rarity": "silver",
-   "id": 1237
-  },
-  {
-   "name_id": "ARAM_TransmutePrismatic",
-   "name": "质变：棱彩阶",
-   "name_en": "Transmute: Prismatic",
-   "rarity": "gold",
-   "id": 1238
-  },
-  {
-   "name_id": "ARAM_TrueshotProdigy",
-   "name": "精准奇才",
-   "name_en": "Trueshot Prodigy",
-   "rarity": "prismatic",
-   "id": 1086
-  },
-  {
-   "name_id": "ARAM_TwiceThrice",
-   "name": "接二连三",
-   "name_en": "Twice Thrice",
-   "rarity": "gold",
-   "id": 1107
-  },
-  {
-   "name_id": "ARAM_Typhoon",
-   "name": "台风",
-   "name_en": "Typhoon",
-   "rarity": "silver",
-   "id": 1087
-  },
-  {
-   "name_id": "ARAM_UltimateRevolution",
-   "name": "终极刷新",
-   "name_en": "Ultimate Revolution",
-   "rarity": "prismatic",
-   "id": 1088
-  },
-  {
-   "name_id": "ARAM_UltimateUnstoppable",
-   "name": "终极不可阻挡",
-   "name_en": "Ultimate Unstoppable",
-   "rarity": "silver",
-   "id": 1112
-  },
-  {
-   "name_id": "ARAM_Upgrade_Collector",
-   "name": "升级：收集者",
-   "name_en": "Upgrade Collector",
-   "rarity": "silver",
-   "id": 1320
-  },
-  {
-   "name_id": "ARAM_Upgrade_Cutlass",
-   "name": "升级：弯刀",
-   "name_en": "Upgrade Cutlass",
-   "rarity": "silver",
-   "id": 1317
-  },
-  {
-   "name_id": "ARAM_Upgrade_Hubris",
-   "name": "升级：狂妄",
-   "name_en": "Upgrade Hubris",
-   "rarity": "gold",
-   "id": 1338
-  },
-  {
-   "name_id": "ARAM_Upgrade_IE",
-   "name": "升级：无尽之刃",
-   "name_en": "Upgrade Infinity Edge",
-   "rarity": "gold",
-   "id": 1336
-  },
-  {
-   "name_id": "ARAM_Upgrade_Immolate",
-   "name": "升级：献祭",
-   "name_en": "Upgrade Immolate",
-   "rarity": "silver",
-   "id": 1319
-  },
-  {
-   "name_id": "ARAM_Upgrade_Sheen",
-   "name": "升级：耀光",
-   "name_en": "Upgrade Sheen",
-   "rarity": "gold",
-   "id": 1996
-  },
-  {
-   "name_id": "ARAM_Upgrade_ZH",
-   "name": "升级：中娅",
-   "name_en": "Upgrade Zhonya's",
-   "rarity": "silver",
-   "id": 1318
-  },
-  {
-   "name_id": "ARAM_VoidRift",
-   "name": "虚空裂隙",
-   "name_en": "Void Rift",
-   "rarity": "prismatic",
-   "id": 2002
-  },
-  {
-   "name_id": "ARAM_Vulnerability",
-   "name": "易损",
-   "name_en": "Vulnerability",
-   "rarity": "gold",
-   "id": 1092
-  },
-  {
-   "name_id": "ARAM_WatchOutGrapefruit",
-   "name": "当心小蛋糕！",
-   "name_en": "Heads Up Cupcake!",
-   "rarity": "prismatic",
-   "id": 2001
-  },
-  {
+   "id": 1005,
    "name_id": "ARAM_WeeWooWeeWoo",
    "name": "喂呜喂呜",
    "name_en": "Wee Woo Wee Woo",
    "rarity": "gold",
-   "id": 1005
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/WeeWooWeeWoo_large.png"
   },
   {
-   "name_id": "ARAM_WeightedPopoffs",
-   "name": "负重爆气",
-   "name_en": "Weighted Popoffs",
+   "id": 1006,
+   "name_id": "ARAM_BladeWaltz",
+   "name": "利刃华尔兹",
+   "name_en": "Blade Waltz",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/BladeWaltz_large.png"
+  },
+  {
+   "id": 1007,
+   "name_id": "ARAM_BluntForce",
+   "name": "大力",
+   "name_en": "Blunt Force",
    "rarity": "silver",
-   "id": 2008
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/BluntForce_large.png"
   },
   {
+   "id": 1009,
+   "name_id": "ARAM_BuffBuddies",
+   "name": "霸符兄弟",
+   "name_en": "Buff Buddies",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/BuffBuddies_large.png"
+  },
+  {
+   "id": 1011,
+   "name_id": "ARAM_CantTouchThis",
+   "name": "你摸不到",
+   "name_en": "Can't Touch This",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/CantTouchThis_large.png"
+  },
+  {
+   "id": 1013,
+   "name_id": "ARAM_CelestialBody",
+   "name": "星界躯体",
+   "name_en": "Celestial Body",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/CelestialBody_large.png"
+  },
+  {
+   "id": 1015,
+   "name_id": "ARAM_CircleofDeath",
+   "name": "死亡之环",
+   "name_en": "Circle of Death",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/CircleOfDeath_large.png"
+  },
+  {
+   "id": 1018,
+   "name_id": "ARAM_CourageoftheColossus",
+   "name": "巨像的勇气",
+   "name_en": "Courage of the Colossus",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/CourageOfTheColossus_large.png"
+  },
+  {
+   "id": 1019,
+   "name_id": "ARAM_Dashing",
+   "name": "全凭身法",
+   "name_en": "Dashing",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Dashing_large.png"
+  },
+  {
+   "id": 1020,
+   "name_id": "ARAM_DawnbringersResolve",
+   "name": "黎明使者的坚决",
+   "name_en": "Dawnbringer's Resolve",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/DawnbringersResolve_large.png"
+  },
+  {
+   "id": 1022,
+   "name_id": "ARAM_Deft",
+   "name": "灵巧",
+   "name_en": "Deft",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Deft_large.png"
+  },
+  {
+   "id": 1023,
+   "name_id": "ARAM_DemonsDance",
+   "name": "魔鬼之舞",
+   "name_en": "Demon's Dance",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/DemonsDance_large.png"
+  },
+  {
+   "id": 1025,
+   "name_id": "ARAM_DiveBomber",
+   "name": "俯冲轰炸",
+   "name_en": "Dive Bomber",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/DiveBomber_large.png"
+  },
+  {
+   "id": 1026,
+   "name_id": "ARAM_DontBlink",
+   "name": "唯快不破",
+   "name_en": "Don't Blink",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/DontBlink_large.png"
+  },
+  {
+   "id": 1027,
+   "name_id": "ARAM_Earthwake",
+   "name": "大地苏醒",
+   "name_en": "Earthwake",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Earthwake_large.png"
+  },
+  {
+   "id": 1028,
+   "name_id": "ARAM_Erosion",
+   "name": "侵蚀",
+   "name_en": "Erosion",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Erosion_large.png"
+  },
+  {
+   "id": 1029,
+   "name_id": "ARAM_EtherealWeapon",
+   "name": "虚幻武器",
+   "name_en": "Ethereal Weapon",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/EtherealWeapon_large.png"
+  },
+  {
+   "id": 1030,
+   "name_id": "ARAM_Eureka",
+   "name": "尤里卡",
+   "name_en": "Eureka",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Eureka_large.png"
+  },
+  {
+   "id": 1032,
+   "name_id": "ARAM_Executioner",
+   "name": "裁决使",
+   "name_en": "Executioner",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/SpiritualPurification_large.png"
+  },
+  {
+   "id": 1035,
+   "name_id": "ARAM_FeeltheBurn",
+   "name": "感受燃烧",
+   "name_en": "Feel the Burn",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/FeelTheBurn_large.png"
+  },
+  {
+   "id": 1036,
+   "name_id": "ARAM_Firebrand",
+   "name": "火上浇油",
+   "name_en": "Firebrand",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Firebrand_large.png"
+  },
+  {
+   "id": 1037,
+   "name_id": "ARAM_FirstAidKit",
+   "name": "急救用具",
+   "name_en": "First-Aid Kit",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/FirstAidKit_large.png"
+  },
+  {
+   "id": 1038,
+   "name_id": "ARAM_FromBeginningToEnd",
+   "name": "有始有终",
+   "name_en": "From Beginning To End",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/FromBeginningToEnd_large.png"
+  },
+  {
+   "id": 1039,
+   "name_id": "ARAM_FrostWraith",
+   "name": "冰霜 幽灵",
+   "name_en": "Frost Wraith",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/FrostWraith_large.png"
+  },
+  {
+   "id": 1041,
+   "name_id": "ARAM_Goliath",
+   "name": "歌利亚巨人",
+   "name_en": "Goliath",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Goliath_large.png"
+  },
+  {
+   "id": 1042,
+   "name_id": "ARAM_GuiltyPleasure",
+   "name": "恶趣味",
+   "name_en": "Guilty Pleasure",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/GuiltyPleasure_large.png"
+  },
+  {
+   "id": 1044,
+   "name_id": "ARAM_IceCold",
+   "name": "冰寒",
+   "name_en": "Ice Cold",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/IceCold_large.png"
+  },
+  {
+   "id": 1045,
+   "name_id": "ARAM_InfernalConduit",
+   "name": "炼狱导管",
+   "name_en": "Infernal Conduit",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/InfernalConduit_large.png"
+  },
+  {
+   "id": 1046,
+   "name_id": "ARAM_InfernalSoul",
+   "name": "炼狱龙魂",
+   "name_en": "Infernal Soul",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/InfernalSoul_large.png"
+  },
+  {
+   "id": 1047,
+   "name_id": "ARAM_ItsCritical",
+   "name": "关键暴击",
+   "name_en": "It's Critical",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ItsCritical_large.png"
+  },
+  {
+   "id": 1048,
+   "name_id": "ARAM_JeweledGauntlet",
+   "name": "珠光护手",
+   "name_en": "Jeweled Gauntlet",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/JeweledGauntlet_large.png"
+  },
+  {
+   "id": 1050,
+   "name_id": "ARAM_KeystoneConjurer",
+   "name": "基石法师",
+   "name_en": "Keystone Conjurer",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/KeystoneConjurer_large.png"
+  },
+  {
+   "id": 1051,
+   "name_id": "ARAM_LightemUp",
+   "name": "点亮他们！",
+   "name_en": "Light 'Em Up!",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/LightEmUp_large.png"
+  },
+  {
+   "id": 1052,
+   "name_id": "ARAM_LightningStrikes",
+   "name": "闪电打击",
+   "name_en": "Lightning Strikes",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/LightningStrikes_large.png"
+  },
+  {
+   "id": 1053,
+   "name_id": "ARAM_MadScientist",
+   "name": "科学狂人",
+   "name_en": "Mad Scientist",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/MadScientist_large.png"
+  },
+  {
+   "id": 1054,
+   "name_id": "ARAM_MasterofDuality",
+   "name": "物法皆修",
+   "name_en": "Master of Duality",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/MasterOfDuality_large.png"
+  },
+  {
+   "id": 1056,
+   "name_id": "ARAM_MindtoMatter",
+   "name": "由心及物",
+   "name_en": "Mind to Matter",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/MindToMatter_large.png"
+  },
+  {
+   "id": 1057,
+   "name_id": "ARAM_MountainSoul",
+   "name": "山脉龙魂",
+   "name_en": "Mountain Soul",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/MountainSoul_large.png"
+  },
+  {
+   "id": 1058,
+   "name_id": "ARAM_MysticPunch",
+   "name": "秘术冲拳",
+   "name_en": "Mystic Punch",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/MysticPunch_large.png"
+  },
+  {
+   "id": 1060,
+   "name_id": "ARAM_OceanSoul",
+   "name": "海洋龙魂",
+   "name_en": "Ocean Soul",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/OceanSoul_large.png"
+  },
+  {
+   "id": 1061,
+   "name_id": "ARAM_OkBoomerang",
+   "name": "回力OK镖",
+   "name_en": "Ok Boomerang",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/OKBoomerang_large.png"
+  },
+  {
+   "id": 1062,
+   "name_id": "ARAM_OmniSoul",
+   "name": "全能龙魂",
+   "name_en": "Omni Soul",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/OmniSoul_large.png"
+  },
+  {
+   "id": 1063,
+   "name_id": "ARAM_OutlawsGrit",
+   "name": "狂徒豪气",
+   "name_en": "Outlaw's Grit",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/OutlawsGrit_large.png"
+  },
+  {
+   "id": 1064,
+   "name_id": "ARAM_Perseverance",
+   "name": "坚韧",
+   "name_en": "Perseverance",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Perseverance_large.png"
+  },
+  {
+   "id": 1066,
+   "name_id": "ARAM_QuantumComputing",
+   "name": "量子计算",
+   "name_en": "Quantum Computing",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/QuantumComputing_large.png"
+  },
+  {
+   "id": 1067,
+   "name_id": "ARAM_RabbleRousing",
+   "name": "活力焕发",
+   "name_en": "Rejuvenation",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/RabbleRousing_large.png"
+  },
+  {
+   "id": 1068,
+   "name_id": "ARAM_Recursion",
+   "name": "循环往复",
+   "name_en": "Recursion",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Recursion_large.png"
+  },
+  {
+   "id": 1069,
+   "name_id": "ARAM_Repulsor",
+   "name": "退敌力场",
+   "name_en": "Repulsor",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Repulsor_large.png"
+  },
+  {
+   "id": 1070,
+   "name_id": "ARAM_RestlessRestoration",
+   "name": "无休回复",
+   "name_en": "Restless Restoration",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/RestlessRestoration_large.png"
+  },
+  {
+   "id": 1071,
+   "name_id": "ARAM_ScopierWeapons",
+   "name": "更万用的瞄准镜",
+   "name_en": "Scopier Weapons",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ScopierWeapons_large.png"
+  },
+  {
+   "id": 1072,
+   "name_id": "ARAM_SearingDawn",
+   "name": "炽烈黎明",
+   "name_en": "Searing Dawn",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SearingDawn_large.png"
+  },
+  {
+   "id": 1073,
+   "name_id": "ARAM_ShadowRunner",
+   "name": "暗影疾奔",
+   "name_en": "Shadow Runner",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ShadowRunner_large.png"
+  },
+  {
+   "id": 1074,
+   "name_id": "ARAM_ShrinkRay",
+   "name": "缩小射线",
+   "name_en": "Shrink Ray",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ShrinkRay_large.png"
+  },
+  {
+   "id": 1075,
+   "name_id": "ARAM_SlowCooker",
+   "name": "慢炖",
+   "name_en": "Slow Cooker",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SlowCooker_large.png"
+  },
+  {
+   "id": 1076,
+   "name_id": "ARAM_SonicBoom",
+   "name": "天音爆",
+   "name_en": "Sonic Boom",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SonicBoom_large.png"
+  },
+  {
+   "id": 1077,
+   "name_id": "ARAM_SoulSiphon",
+   "name": "灵魂虹吸",
+   "name_en": "Soul Siphon",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SoulSiphon_large.png"
+  },
+  {
+   "id": 1079,
+   "name_id": "ARAM_SymphonyofWar",
+   "name": "战争交响乐",
+   "name_en": "Symphony of War",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SymphonyOfWar_large.png"
+  },
+  {
+   "id": 1080,
+   "name_id": "ARAM_TankItOrLeaveIt",
+   "name": "会心防御",
+   "name_en": "Tank It Or Leave It",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/TankItOrLeaveIt_large.png"
+  },
+  {
+   "id": 1081,
+   "name_id": "ARAM_TapDancer",
+   "name": "踢踏舞",
+   "name_en": "Tap Dancer",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/TapDancer_large.png"
+  },
+  {
+   "id": 1082,
+   "name_id": "ARAM_TheBrutalizer",
+   "name": "残暴之力",
+   "name_en": "The Brutalizer",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/TheBrutalizer_large.png"
+  },
+  {
+   "id": 1084,
+   "name_id": "ARAM_ThreadtheNeedle",
+   "name": "穿针引线",
+   "name_en": "Thread the Needle",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ThreadTheNeedle_large.png"
+  },
+  {
+   "id": 1085,
+   "name_id": "ARAM_Tormentor",
+   "name": "折磨者",
+   "name_en": "Tormentor",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Tormentor_large.png"
+  },
+  {
+   "id": 1086,
+   "name_id": "ARAM_TrueshotProdigy",
+   "name": "精准奇才",
+   "name_en": "Trueshot Prodigy",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/TrueshotProdigy_large.png"
+  },
+  {
+   "id": 1087,
+   "name_id": "ARAM_Typhoon",
+   "name": "台风",
+   "name_en": "Typhoon",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Typhoon_large.png"
+  },
+  {
+   "id": 1088,
+   "name_id": "ARAM_UltimateRevolution",
+   "name": "终极刷新",
+   "name_en": "Ultimate Revolution",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/UltimateRevolution_large.png"
+  },
+  {
+   "id": 1092,
+   "name_id": "ARAM_Vulnerability",
+   "name": "易损",
+   "name_en": "Vulnerability",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Vulnerability_large.png"
+  },
+  {
+   "id": 1095,
    "name_id": "ARAM_WindspeakersBlessing",
    "name": "风语者的祝福",
    "name_en": "Windspeaker's Blessing",
    "rarity": "prismatic",
-   "id": 1095
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/WindspeakersBlessing_large.png"
   },
   {
+   "id": 1097,
    "name_id": "ARAM_WitchfulThinking",
    "name": "巫师式思考",
    "name_en": "Witchful Thinking",
    "rarity": "silver",
-   "id": 1097
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/WitchfulThinking_large.png"
   },
   {
+   "id": 1098,
    "name_id": "ARAM_WithHaste",
    "name": "急急小子",
    "name_en": "With Haste",
    "rarity": "gold",
-   "id": 1098
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/WithHaste_large.png"
   },
   {
-   "name_id": "ARAM_YowchMyCoins",
-   "name": "哎哟，我的硬币！",
-   "name_en": "Yowch, My Coins!",
+   "id": 1103,
+   "name_id": "ARAM_BreadAndButter",
+   "name": "面包和黄油",
+   "name_en": "Bread And Butter",
    "rarity": "gold",
-   "id": 2089
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GenericAbilityAugmentIcon_Gold.png"
   },
   {
-   "name_id": "ARAM_Zealot",
-   "name": "狂热者",
-   "name_en": "Zealot",
+   "id": 1104,
+   "name_id": "ARAM_Minionmancer",
+   "name": "仆从大师",
+   "name_en": "Minionmancer",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Minionmancer_large.png"
+  },
+  {
+   "id": 1105,
+   "name_id": "ARAM_Homeguard",
+   "name": "家园卫士",
+   "name_en": "Homeguard",
    "rarity": "silver",
-   "id": 2009
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Homeguard_large.png"
   },
   {
+   "id": 1107,
+   "name_id": "ARAM_TwiceThrice",
+   "name": "接二连三",
+   "name_en": "Twice Thrice",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/TwiceThrice_large.png"
+  },
+  {
+   "id": 1108,
+   "name_id": "ARAM_SelfDestruct",
+   "name": "自我毁灭",
+   "name_en": "Self Destruct",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/Maps/Particles/Kiwi/SelfDestruct_large.png"
+  },
+  {
+   "id": 1112,
+   "name_id": "ARAM_UltimateUnstoppable",
+   "name": "终极不可阻挡",
+   "name_en": "Ultimate Unstoppable",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/UltimateUnstoppable_large.png"
+  },
+  {
+   "id": 1113,
+   "name_id": "ARAM_SkilledSniper",
+   "name": "老练狙神",
+   "name_en": "Skilled Sniper",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SkilledSniper_large.png"
+  },
+  {
+   "id": 1115,
+   "name_id": "ARAM_ScopiestWeapons",
+   "name": "最万用的瞄准镜",
+   "name_en": "Scopiest Weapons",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ScopiestWeapons_large.png"
+  },
+  {
+   "id": 1116,
+   "name_id": "ARAM_Flashy",
+   "name": "闪现向前",
+   "name_en": "Flashy",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Flashy_large.png"
+  },
+  {
+   "id": 1118,
+   "name_id": "ARAM_CriticalHealing",
+   "name": "会心治疗",
+   "name_en": "Critical Healing",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/CriticalHealing_large.png"
+  },
+  {
+   "id": 1129,
+   "name_id": "ARAM_Marksmage",
+   "name": "神射法师",
+   "name_en": "Marksmage",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Marksmage_large.png"
+  },
+  {
+   "id": 1133,
+   "name_id": "ARAM_MagicMissile",
+   "name": "魔法飞弹",
+   "name_en": "Magic Missile",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/Maps/Particles/Kiwi/MagicMissile_large.png"
+  },
+  {
+   "id": 1134,
+   "name_id": "ARAM_DrawYourSword",
+   "name": "亮出你的剑",
+   "name_en": "Draw Your Sword",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/DrawYourSword_large.png"
+  },
+  {
+   "id": 1136,
+   "name_id": "ARAM_SlapAround",
+   "name": "扇巴掌",
+   "name_en": "Slap Around",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SlapAround_large.png"
+  },
+  {
+   "id": 1138,
+   "name_id": "ARAM_Goredrink",
+   "name": "渴血",
+   "name_en": "Goredrink",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/GoreDrink_large.png"
+  },
+  {
+   "id": 1141,
+   "name_id": "ARAM_AllForYou",
+   "name": "全心为你",
+   "name_en": "All For You",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/AllForYou_large.png"
+  },
+  {
+   "id": 1149,
+   "name_id": "ARAM_Impassable",
+   "name": "不动如山",
+   "name_en": "Impassable",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Impassable_large.png"
+  },
+  {
+   "id": 1150,
+   "name_id": "ARAM_BreadAndJam",
+   "name": "面包和果酱",
+   "name_en": "Bread And Jam",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GenericAbilityAugmentIcon_Gold.png"
+  },
+  {
+   "id": 1151,
+   "name_id": "ARAM_BreadAndCheese",
+   "name": "面包和奶酪",
+   "name_en": "Bread and Cheese",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GenericAbilityAugmentIcon_Gold.png"
+  },
+  {
+   "id": 1152,
+   "name_id": "ARAM_Quest_SteelYourHeart",
+   "name": "钢化你心",
+   "name_en": "Steel Your Heart",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Quest_SteelYourHeart_large.png"
+  },
+  {
+   "id": 1154,
+   "name_id": "ARAM_Quest_UrfsChampion",
+   "name": "海牛阿福的勇士",
+   "name_en": "Urf's Champion",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Quest_UrfsChampion_large.png"
+  },
+  {
+   "id": 1156,
+   "name_id": "ARAM_Quest_WoogletsWitchcap",
+   "name": "沃格勒特的巫师帽",
+   "name_en": "Wooglet's Witchcap",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Quest_WoogletsWitchcap_large.png"
+  },
+  {
+   "id": 1170,
+   "name_id": "ARAM_ScopedWeapons",
+   "name": "万用瞄准镜",
+   "name_en": "Scoped Weapons",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ScopedWeapons_large.png"
+  },
+  {
+   "id": 1180,
+   "name_id": "ARAM_BigBrain",
+   "name": "超强大脑",
+   "name_en": "Big Brain",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/BigBrain_large.png"
+  },
+  {
+   "id": 1181,
+   "name_id": "ARAM_HeavyHitter",
+   "name": "重量级打击手",
+   "name_en": "Heavy Hitter",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/HeavyHitter_large.png"
+  },
+  {
+   "id": 1187,
+   "name_id": "ARAM_Flashbang",
+   "name": "闪光弹",
+   "name_en": "Flashbang",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Flashbang_large.png"
+  },
+  {
+   "id": 1194,
+   "name_id": "ARAM_FeyMagic",
+   "name": "精怪魔法",
+   "name_en": "Fey Magic",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/FeyMagic_large.png"
+  },
+  {
+   "id": 1195,
+   "name_id": "ARAM_GiantSlayer",
+   "name": "巨人杀手",
+   "name_en": "Giant Slayer",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/GiantSlayer_large.png"
+  },
+  {
+   "id": 1198,
+   "name_id": "ARAM_HolyFire",
+   "name": "圣火",
+   "name_en": "Holy Fire",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/HolyFire_large.png"
+  },
+  {
+   "id": 1204,
+   "name_id": "ARAM_StackosaurusRex",
+   "name": "叠角龙",
+   "name_en": "Stackosaurus Rex",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/StackosaurusRex_large.png"
+  },
+  {
+   "id": 1205,
+   "name_id": "ARAM_ADAPt",
+   "name": "物理转魔法",
+   "name_en": "ADAPt",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ADAPt_large.png"
+  },
+  {
+   "id": 1206,
    "name_id": "ARAM_escAPADe",
    "name": "魔法转物理",
    "name_en": "escAPADe",
    "rarity": "silver",
-   "id": 1206
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Escapade_large.png"
+  },
+  {
+   "id": 1208,
+   "name_id": "ARAM_OrbitalLaser_Active",
+   "name": "轨道镭射",
+   "name_en": "Orbital Laser",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/OrbitalLaser_large.png"
+  },
+  {
+   "id": 1211,
+   "name_id": "ARAM_ItsKillingTime",
+   "name": "杀戮时间到了",
+   "name_en": "It's Killing Time",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ItsKillingTime_large.png"
+  },
+  {
+   "id": 1214,
+   "name_id": "ARAM_SpinToWin",
+   "name": "旋转至胜",
+   "name_en": "Spin To Win",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SpinToWin_large.png"
+  },
+  {
+   "id": 1220,
+   "name_id": "ARAM_FanTheHammer",
+   "name": "连拨击锤",
+   "name_en": "Fan The Hammer",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/FanTheHammer_large.png"
+  },
+  {
+   "id": 1225,
+   "name_id": "ARAM_DualWield",
+   "name": "双刀流",
+   "name_en": "Dual Wield",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/DualWield_large.png"
+  },
+  {
+   "id": 1237,
+   "name_id": "ARAM_TransmuteGold",
+   "name": "质变：黄金阶",
+   "name_en": "Transmute: Gold",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/TransmuteGold_large.png"
+  },
+  {
+   "id": 1238,
+   "name_id": "ARAM_TransmutePrismatic",
+   "name": "质变：棱彩阶",
+   "name_en": "Transmute: Prismatic",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/TransmutePrismatic_large.png"
+  },
+  {
+   "id": 1243,
+   "name_id": "ARAM_TransmuteChaos",
+   "name": "质变：混沌",
+   "name_en": "Transmute: Chaos",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/TransmuteChaos_large.png"
+  },
+  {
+   "id": 1250,
+   "name_id": "ARAM_SlowAndSteady",
+   "name": "一板一眼",
+   "name_en": "Slow And Steady",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SlowAndSteady_large.png"
+  },
+  {
+   "id": 1301,
+   "name_id": "ARAM_DivineIntervention",
+   "name": "神圣干预",
+   "name_en": "Divine Intervention",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SlowActingPainkillers_large.png"
+  },
+  {
+   "id": 1305,
+   "name_id": "ARAM_LegDay",
+   "name": "练腿日",
+   "name_en": "Leg Day",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/LegDay_large.png"
+  },
+  {
+   "id": 1308,
+   "name_id": "ARAM_Firefox",
+   "name": "火狐",
+   "name_en": "FireFox",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Firfox_large.png"
+  },
+  {
+   "id": 1310,
+   "name_id": "ARAM_ClownCollege",
+   "name": "小丑学院",
+   "name_en": "Clown College",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/ClownCollege_large.png"
+  },
+  {
+   "id": 1311,
+   "name_id": "ARAM_Overflow",
+   "name": "溢流",
+   "name_en": "Overflow",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Overflow_large.png"
+  },
+  {
+   "id": 1313,
+   "name_id": "ARAM_Recall",
+   "name": "作弊：我能回城！",
+   "name_en": "Cheating",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Cheating_large.png"
+  },
+  {
+   "id": 1317,
+   "name_id": "ARAM_Upgrade_Cutlass",
+   "name": "升级：弯刀",
+   "name_en": "Upgrade Cutlass",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/UpgradeCutlass_large.png"
+  },
+  {
+   "id": 1318,
+   "name_id": "ARAM_Upgrade_ZH",
+   "name": "升级：中娅",
+   "name_en": "Upgrade Zhonya's",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/UpgradeZH_large.png"
+  },
+  {
+   "id": 1319,
+   "name_id": "ARAM_Upgrade_Immolate",
+   "name": "升级：献祭",
+   "name_en": "Upgrade Immolate",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/UpgradeImmolate_large.png"
+  },
+  {
+   "id": 1320,
+   "name_id": "ARAM_Upgrade_Collector",
+   "name": "升级：收集者",
+   "name_en": "Upgrade Collector",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/UpgradeCollector_large.png"
+  },
+  {
+   "id": 1322,
+   "name_id": "ARAM_GetExcited",
+   "name": "罪恶快感",
+   "name_en": "Get Excited!",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GetExcited_large.png"
+  },
+  {
+   "id": 1323,
+   "name_id": "ARAM_Cruelty",
+   "name": "残忍",
+   "name_en": "Cruelty",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Cruelty_large.png"
+  },
+  {
+   "id": 1324,
+   "name_id": "ARAM_ProteinShake",
+   "name": "蛋白粉奶昔",
+   "name_en": "Protein Shake",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/ProteinShake_large.png"
+  },
+  {
+   "id": 1336,
+   "name_id": "ARAM_Upgrade_IE",
+   "name": "升级：无尽之刃",
+   "name_en": "Upgrade Infinity Edge",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/UpgradeIE_large.png"
+  },
+  {
+   "id": 1338,
+   "name_id": "ARAM_Upgrade_Hubris",
+   "name": "升级：狂妄",
+   "name_en": "Upgrade Hubris",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/UpgradeHubris_large.png"
+  },
+  {
+   "id": 1345,
+   "name_id": "ARAM_SpiritualPurification",
+   "name": "心灵净化",
+   "name_en": "Spiritual Purification",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/SpiritualPurification_large.png"
+  },
+  {
+   "id": 1353,
+   "name_id": "ARAM_TankEngine",
+   "name": "坦克引擎",
+   "name_en": "Tank Engine",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Tank_Engine_Large.png"
+  },
+  {
+   "id": 1361,
+   "name_id": "ARAM_Quest_VoidImmolation",
+   "name": "艾卡西亚的陷落",
+   "name_en": "Icathia's Fall",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Quest_VoidImmolation_large.png"
+  },
+  {
+   "id": 1390,
+   "name_id": "ARAM_PhenomenalEvil",
+   "name": "超凡邪恶",
+   "name_en": "Phenomenal Evil",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/ARAM_PhenomenalEvil_large.png"
+  },
+  {
+   "id": 1397,
+   "name_id": "ARAM_Cerberus",
+   "name": "地狱三头犬",
+   "name_en": "Cerberus",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Cerberus_Large.png"
+  },
+  {
+   "id": 1402,
+   "name_id": "ARAM_StatsOnStatsOnStats",
+   "name": "属性叠属性叠属性！",
+   "name_en": "Stats on Stats on Stats!",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/StatsOnStatsOnStats_large.png"
+  },
+  {
+   "id": 1403,
+   "name_id": "ARAM_StatsOnStats",
+   "name": "属性叠属性！",
+   "name_en": "Stats on Stats!",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/StatsOnStats_large.png"
+  },
+  {
+   "id": 1404,
+   "name_id": "ARAM_Stats",
+   "name": "属性！",
+   "name_en": "Stats!",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Stats_large.png"
+  },
+  {
+   "id": 1405,
+   "name_id": "ARAM_SpeedDemon",
+   "name": "速度恶魔",
+   "name_en": "Speed Demon",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/SpeedDemon_large.png"
+  },
+  {
+   "id": 1409,
+   "name_id": "ARAM_Poro_Blast",
+   "name": "魄罗爆破手",
+   "name_en": "Poro Blaster",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/PoroBlast_large.png"
+  },
+  {
+   "id": 1413,
+   "name_id": "ARAM_StuckInHereWithMe",
+   "name": "和我一起困在这里",
+   "name_en": "Stuck In Here With Me",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/StuckInHereWithMe_large.png"
+  },
+  {
+   "id": 1418,
+   "name_id": "ARAM_CrackOpenThatEgg",
+   "name": "砸开那颗蛋",
+   "name_en": "Crack Open That Egg",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/CrackOpenThatEgg_large.png"
+  },
+  {
+   "id": 1424,
+   "name_id": "ARAM_MissingPingAugment",
+   "name": "？？？",
+   "name_en": "???",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/MissingPing_large.png"
+  },
+  {
+   "id": 1996,
+   "name_id": "ARAM_Upgrade_Sheen",
+   "name": "升级：耀光",
+   "name_en": "Upgrade Sheen",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/UpgradeSheen_large.png"
+  },
+  {
+   "id": 2001,
+   "name_id": "ARAM_WatchOutGrapefruit",
+   "name": "当心小蛋糕！",
+   "name_en": "Heads Up Cupcake!",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/WatchOutGrapefruit_large.png"
+  },
+  {
+   "id": 2002,
+   "name_id": "ARAM_VoidRift",
+   "name": "虚空裂隙",
+   "name_en": "Void Rift",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/VoidRift_large.png"
+  },
+  {
+   "id": 2003,
+   "name_id": "ARAM_PoroKing",
+   "name": "魄罗之王的弹跳",
+   "name_en": "Bounce of the Poro King",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/PoroKing_large.png"
+  },
+  {
+   "id": 2004,
+   "name_id": "ARAM_EmpoweredByTheFaithful",
+   "name": "信念者的强化",
+   "name_en": "Empowered By The Faithful",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/EmpoweredByTheFaithful_large.png"
+  },
+  {
+   "id": 2005,
+   "name_id": "ARAM_InfernoTriggered",
+   "name": "扳机炼狱",
+   "name_en": "Triggered Inferno",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/MadScientist_large.png"
+  },
+  {
+   "id": 2006,
+   "name_id": "ARAM_Dropkick",
+   "name": "飞身踢",
+   "name_en": "Dropkick",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Dropkick_large.png"
+  },
+  {
+   "id": 2007,
+   "name_id": "ARAM_LittleDevil",
+   "name": "你肩上的恶魔",
+   "name_en": "Devil on Your Shoulder",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/LittleDevil_large.png"
+  },
+  {
+   "id": 2008,
+   "name_id": "ARAM_WeightedPopoffs",
+   "name": "负重爆气",
+   "name_en": "Weighted Popoffs",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/WeightedPopoffs_large.png"
+  },
+  {
+   "id": 2009,
+   "name_id": "ARAM_Zealot",
+   "name": "狂热者",
+   "name_en": "Zealot",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Zealot_large.png"
+  },
+  {
+   "id": 2010,
+   "name_id": "ARAM_DoubleTap",
+   "name": "双发快射",
+   "name_en": "Double Tap",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/DualWield_large.png"
+  },
+  {
+   "id": 2016,
+   "name_id": "ARAM_Juiced",
+   "name": "注魔",
+   "name_en": "Juiced",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Juiced_large.png"
+  },
+  {
+   "id": 2018,
+   "name_id": "ARAM_Purist_Caster",
+   "name": "纯粹主义者 - 术师",
+   "name_en": "Purist - Caster",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/PuristCaster_large.png"
+  },
+  {
+   "id": 2031,
+   "name_id": "ARAM_DropBear",
+   "name": "空投熊",
+   "name_en": "DropBear",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Drop_Bear.png"
+  },
+  {
+   "id": 2055,
+   "name_id": "ARAM_Multishot",
+   "name": "多重射击",
+   "name_en": "Multishot",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GenericAbilityAugmentIcon_Prismatic.png"
+  },
+  {
+   "id": 2064,
+   "name_id": "ARAM_Quickstep",
+   "name": "快步",
+   "name_en": "Quickstep",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GenericAbilityAugmentIcon_Gold.png"
+  },
+  {
+   "id": 2065,
+   "name_id": "ARAM_Terror",
+   "name": "惊惧",
+   "name_en": "Terror",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Desecrator_large.png"
+  },
+  {
+   "id": 2073,
+   "name_id": "ARAM_SustainingStrike",
+   "name": "虹吸",
+   "name_en": "Siphon",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GenericAbilityAugmentIcon_Silver.png"
+  },
+  {
+   "id": 2087,
+   "name_id": "ARAM_Archmage",
+   "name": "大法师",
+   "name_en": "Archmage",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Eureka_large.png"
+  },
+  {
+   "id": 2088,
+   "name_id": "ARAM_Snowday",
+   "name": "下雪天",
+   "name_en": "Snowday",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Snowday_large.png"
+  },
+  {
+   "id": 2089,
+   "name_id": "ARAM_YowchMyCoins",
+   "name": "哎哟，我的硬币！",
+   "name_en": "Yowch, My Coins!",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/YouchMyCoins_large.png"
+  },
+  {
+   "id": 2095,
+   "name_id": "ARAM_HighRoller",
+   "name": "掷骰狂人",
+   "name_en": "High Roller",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/HighRoller_large.png"
+  },
+  {
+   "id": 2098,
+   "name_id": "ARAM_EndlessHunt",
+   "name": "吃过路兵",
+   "name_en": "En Passant",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Dashing_large.png"
+  },
+  {
+   "id": 2099,
+   "name_id": "ARAM_DivineDomain",
+   "name": "飞升仪式",
+   "name_en": "Rite of Ascension",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GlassCannon_large.png"
+  },
+  {
+   "id": 2100,
+   "name_id": "ARAM_SpecializedRecursion",
+   "name": "急速之追求",
+   "name_en": "Pursuit of Haste",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/GenericAbilityAugmentIcon_Gold.png"
+  },
+  {
+   "id": 2103,
+   "name_id": "ARAM_BangBang",
+   "name": "狙神飞星",
+   "name_en": "From Downtown",
+   "rarity": "gold",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/QuestBangBang_large.png"
+  },
+  {
+   "id": 2104,
+   "name_id": "ARAM_SpiritBomb",
+   "name": "灵魄炸弹",
+   "name_en": "Spirit Bomb",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/SpiritBomb_large.png"
+  },
+  {
+   "id": 2107,
+   "name_id": "ARAM_Hellbent",
+   "name": "濒死悟道",
+   "name_en": "Hellbent",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Kiwi/Augments/Icons/Hellbent_large.png"
+  },
+  {
+   "id": 3262,
+   "name_id": "ARAM_SlimeTime",
+   "name": "史莱姆时间",
+   "name_en": "Slime Time",
+   "rarity": "silver",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/SlimeTime_large.png"
+  },
+  {
+   "id": 12317,
+   "name_id": "ARAM_PandorasBox",
+   "name": "潘朵拉的盒子",
+   "name_en": "Pandora's Box",
+   "rarity": "prismatic",
+   "icon": "/lol-game-data/assets/ASSETS/UX/Cherry/Augments/Icons/Pandoras_Box_Large.png"
   }
  ]
 }

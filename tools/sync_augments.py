@@ -83,14 +83,17 @@ def build() -> dict:
         # 官方偶尔留空名字（如 ARAM_MissingPingAugment 显示为 ？？？），仍保留
         augments.append(
             {
+                # 官方 augment id 与 ResG / HexData 的 id 是同一套（实测 131 条全对、名字零冲突），
+                # 所以客户端可以直接按 id 和统计库对齐，不需要图标指纹去猜。
+                "id": x.get("id"),
                 "name_id": nid,
                 "name": name,
                 "name_en": (en.get(nid) or "").strip(),
                 "rarity": (x.get("rarity") or "").replace("k", "").lower(),
-                "id": x.get("id"),
+                "icon": (x.get("augmentLargeIconPath") or "").strip(),
             }
         )
-    augments.sort(key=lambda a: a["name_id"])
+    augments.sort(key=lambda a: a["id"] or 0)
     return {
         "patch": "",
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -118,6 +121,25 @@ def diff(official: dict, catalog: list[dict]) -> list[dict]:
     return [a for a in official["augments"] if normalize(a["name"]) not in have]
 
 
+def id_report(official: dict, catalog: list[dict]) -> dict:
+    """按官方 id 对齐统计：这条链路才是补数据的正路（名字只是显示）。"""
+    by_id = {a["id"]: a for a in official["augments"] if a.get("id") is not None}
+    hit = 0
+    conflict = []
+    placeholder = []
+    for a in catalog:
+        o = by_id.get(a.get("id"))
+        if not o:
+            continue
+        hit += 1
+        name = (a.get("name") or "").strip()
+        if name.startswith("海克斯 #"):
+            placeholder.append((a["id"], o["name"], o["name_id"]))
+        elif normalize(name) != normalize(o["name"]):
+            conflict.append((a["id"], name, o["name"]))
+    return {"hit": hit, "conflict": conflict, "placeholder": placeholder}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="有缺口时返回 1")
@@ -131,7 +153,17 @@ def main() -> int:
     cat = local_catalog()
     if cat:
         miss = diff(data, cat)
-        print(f"[diff] 官方池 {data['count']} / 本地目录 {len(cat)} / 缺失 {len(miss)}")
+        rep = id_report(data, cat)
+        print(f"[id] 官方池 {data['count']} 条 / 按 id 命中本地目录 {rep['hit']} 条")
+        if rep["placeholder"]:
+            print(f"[id] 本地占位名可被官方补全 {len(rep['placeholder'])} 条：")
+            for i, n, nid in rep["placeholder"]:
+                print(f"   ~ {i:<6} 海克斯 #{i} -> {n} ({nid})")
+        if rep["conflict"]:
+            print(f"[id] 同 id 但名字不同（保留本地名）{len(rep['conflict'])} 条：")
+            for i, local, off in rep["conflict"][:10]:
+                print(f"   ! {i:<6} 本地「{local}」/ 官方「{off}」")
+        print(f"[diff] 官方池 {data['count']} / 本地目录 {len(cat)} / 名字缺失 {len(miss)}")
         for a in miss:
             print(f"   - {a['name']:<14} {a['name_id']:<32} {a['rarity']}")
         if miss:
@@ -139,8 +171,8 @@ def main() -> int:
             (OUT.parent / "aram_missing.json").write_text(
                 json.dumps(miss, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
             )
-            if args.check:
-                return 1
+        if miss and args.check:
+            return 1
     return 0
 
 

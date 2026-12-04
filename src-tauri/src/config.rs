@@ -35,6 +35,8 @@ pub struct Settings {
     pub use_detector: bool,
     /// 抓屏方式：auto（GDI 为主，纯黑帧转 WGC）/ gdi / wgc
     pub capture_backend: String,
+    /// 三选一判定失败时，把三张裁剪图和整屏存到 debug 目录（排障用）
+    pub dump_offer_crops: bool,
     /// 更新清单地址（默认指向 GitHub Release 的 latest.json，留空即用默认）
     pub update_url: String,
     /// 启动时悄悄查一次更新
@@ -67,6 +69,7 @@ impl Default for Settings {
             debug_dir: None,
             use_detector: true,
             capture_backend: "auto".into(),
+            dump_offer_crops: true,
             update_url: crate::update::MANIFEST_URL_DEFAULT.to_string(),
             update_auto_check: true,
         }

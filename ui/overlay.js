@@ -85,16 +85,6 @@
     // ResG 全网胜率 + 相对本英雄的增量（正红负绿，和 ResG 站一致）
     const d = c.hero_delta;
     const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}">${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(1)}</i>`;
-    // 算法证据标注：精修模型（双重差分）与 ResG 收缩路径分开显示
-    const evTag = c.delta_source === 'hexbox-matchup'
-      ? `<span class="ev">双重差分${c.confidence != null ? ' ' + Math.round(c.confidence * 100) + '%' : ''}</span>`
-      : c.delta_source === 'resg-shrunk' && c.confidence != null
-        ? `<span class="ev">收缩 ${Math.round(c.confidence * 100)}%</span>`
-        : '';
-    const noteTag = c.delta_note ? `<span class="ev note">${esc(c.delta_note)}</span>` : '';
-    const heroLine = c.hero_wr != null
-      ? `<div class="mt">${esc(heroName || '本英雄')} 里 <b>${pct(c.hero_wr)}</b> · ${games(c.hero_games || 0)}${evTag}${noteTag}</div>`
-      : `${evTag}${noteTag}`;
 
     return `<article class="tk ${rankCls}">
       <div class="rk">${rankTxt}</div>
@@ -107,7 +97,6 @@
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
       <div class="rw">ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${games(c.games)}</span></div>
-      ${heroLine}
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }
@@ -177,7 +166,8 @@
       row.style.height = '';
       Array.from(row.children).forEach((el) => { el.style.position = ''; el.style.left = ''; el.style.transform = ''; });
     }
-    renderGear(rec.items);
+    // 出装条停用：三选一时玩家要决定的是选哪个符文，装备胜率是干扰信息
+    renderGear(null);
     wrap.style.display = 'flex';
     // 只在首次渲染时播放入场动画，后续更新不再重播（重播就是闪烁的来源）
     if (first) {

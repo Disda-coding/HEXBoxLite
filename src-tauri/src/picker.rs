@@ -97,6 +97,22 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// 状态变化才写日志（700ms 一轮，不去重会把日志刷爆）
+fn log_change(key: &str, msg: &str, warn: bool) {
+    static LAST: OnceLock<Mutex<String>> = OnceLock::new();
+    let m = LAST.get_or_init(|| Mutex::new(String::new()));
+    let Ok(mut g) = m.lock() else { return };
+    if *g == key {
+        return;
+    }
+    *g = key.to_string();
+    if warn {
+        log::warn!("选人助手：{}", msg);
+    } else {
+        log::info!("选人助手：{}", msg);
+    }
+}
+
 /// 尝试获取连接；失败时把原因留在 state.error，不再反复重试风暴
 fn ensure_conn() -> Result<Lcu, String> {
     let mut guard = conn().lock().unwrap();
@@ -150,10 +166,12 @@ pub fn tick(app: &tauri::AppHandle) {
         Err(e) => {
             // 客户端关了/端口换了：断开，下一轮重新发现
             drop_conn();
+            log_change(&format!("gf-err:{e}"), &format!("读大厅状态失败（{e}），准备重连"), true);
             set_error(app, &format!("读取大厅状态失败：{e}"));
             return;
         }
     };
+    log_change(&format!("phase:{phase}/{mode}"), &format!("阶段 {phase}，模式 {mode}"), false);
 
     if phase != "ChampSelect" {
         hide(app);
@@ -213,11 +231,35 @@ pub fn tick(app: &tauri::AppHandle) {
         s.bench_best = bench_best;
         s.updated_at = now_secs();
     }
+    // 选人阶段的会话内容变化才记一条，避免每轮刷屏
+    let sig = format!(
+        "cs:{}|{}",
+        cs.my_team.iter().map(|p| p.champion_id.to_string()).collect::<Vec<_>>().join(","),
+        cs.bench.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+    );
+    let detail = {
+        let st = state().lock().map(|s| s.clone()).unwrap_or_default();
+        let ally: Vec<String> = st
+            .rows
+            .iter()
+            .filter(|r| r.side == "ally")
+            .map(|r| format!("{}({:.1}% {})", r.name, r.wr * 100.0, r.tier))
+            .collect();
+        let bench: Vec<String> = st
+            .rows
+            .iter()
+            .filter(|r| r.side == "bench")
+            .map(|r| format!("{}({:.1}%)", r.name, r.wr * 100.0))
+            .collect();
+        format!("我方 [{}] 替补 [{}]", ally.join(", "), bench.join(", "))
+    };
+    log_change(&sig, &format!("浮层显示 · {}", detail), false);
     show_and_place(app);
 }
 
 fn set_error(app: &tauri::AppHandle, msg: &str) {
     let admin = lcu::is_admin();
+    log_change(&format!("err:{admin}:{msg}"), msg, true);
     if let Ok(mut s) = state().lock() {
         s.connected = false;
         s.error = Some(msg.to_string());
@@ -235,15 +277,23 @@ fn hide(app: &tauri::AppHandle) {
     }
 }
 
-/// 贴客户端窗口左侧（左边没地方就贴右侧），竖直居上
+/// 贴客户端窗口右侧（右边放不下就退回左侧），竖直居上
 fn show_and_place(app: &tauri::AppHandle) {
     let Some(w) = app.get_webview_window("picker") else {
         return;
     };
+    const WW: i32 = 320;
     let (mut x, mut y) = (40, 120);
     if let Some((cx, cy, cw, _ch)) = crate::capture::client_rect() {
-        let ww = 320;
-        x = if cx >= ww + 16 { cx - ww - 8 } else { cx + cw + 8 };
+        let (sw, _sh) = crate::capture::screen_size();
+        // 默认贴右边；右边出屏再退回左边，两边都放不下就压到屏幕右缘内侧
+        x = cx + cw + 10;
+        if x + WW > sw {
+            x = cx - WW - 10;
+            if x < 0 {
+                x = (sw - WW - 8).max(0);
+            }
+        }
         y = cy + 64;
     }
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));

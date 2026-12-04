@@ -4,28 +4,45 @@
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // 只读诊断：确认能不能拿到 LCU 连接（选人浮层的前提）
+    // 同时写一份到 %LOCALAPPDATA%\HexLite\picker_status.txt —— 以管理员重启后没有控制台，
+    // 只能靠文件把结果捞出来。
     if args.iter().any(|a| a == "--picker-status") {
-        println!("HexLite 管理员权限: {}", hexlite_lib::lcu::is_admin());
+        let mut out = String::new();
+        out.push_str(&format!("HexLite 管理员权限: {}\n", hexlite_lib::lcu::is_admin()));
         match hexlite_lib::lcu::discover() {
             Ok((l, src)) => {
-                println!("LCU 连接成功：来源 {src}，端口 {}", l.port);
+                out.push_str(&format!("LCU 连接成功：来源 {src}，端口 {}\n", l.port));
                 match l.gameflow() {
-                    Ok((phase, mode)) => println!("  大厅阶段 {phase}，模式 {mode}"),
-                    Err(e) => println!("  读大厅阶段失败: {e}"),
+                    Ok((phase, mode)) => out.push_str(&format!("  大厅阶段 {phase}，模式 {mode}\n")),
+                    Err(e) => out.push_str(&format!("  读大厅阶段失败: {e}\n")),
                 }
                 match l.champ_select() {
                     Ok(Some(cs)) => {
-                        println!("  选人中：我方 {} 人，替补 {} 个", cs.my_team.len(), cs.bench.len());
+                        out.push_str(&format!(
+                            "  选人中：我方 {} 人，替补 {} 个，对手 {} 人\n",
+                            cs.my_team.len(),
+                            cs.bench.len(),
+                            cs.their_team.len()
+                        ));
                         for p in &cs.my_team {
-                            println!("    cell {} 英雄 {} 预选 {} 位置 {}", p.cell, p.champion_id, p.intent_id, p.position);
+                            out.push_str(&format!(
+                                "    cell {} 英雄 {} 预选 {} 位置 {} 名字 {}\n",
+                                p.cell, p.champion_id, p.intent_id, p.position, p.name
+                            ));
+                        }
+                        for id in &cs.bench {
+                            out.push_str(&format!("    替补 {id}\n"));
                         }
                     }
-                    Ok(None) => println!("  当前不在选人阶段"),
-                    Err(e) => println!("  读选人会话失败: {e}"),
+                    Ok(None) => out.push_str("  当前不在选人阶段\n"),
+                    Err(e) => out.push_str(&format!("  读选人会话失败: {e}\n")),
                 }
             }
-            Err(e) => println!("LCU 连接失败：{e}"),
+            Err(e) => out.push_str(&format!("LCU 连接失败：{e}\n")),
         }
+        print!("{out}");
+        let p = hexlite_lib::config::data_dir().join("picker_status.txt");
+        let _ = std::fs::write(&p, &out);
         return;
     }
     if args.iter().any(|a| a == "--aliases") {

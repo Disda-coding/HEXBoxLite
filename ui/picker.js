@@ -7,9 +7,11 @@ let ddVersion = null;
 function avatar(row) {
   const letter = (row.title || row.name || "?").slice(0, 1);
   if (!row.alias) return `<div class="avatar">${letter}</div>`;
-  const v = ddVersion ? ddVersion : "16.23.1";
-  const url = `https://ddragon.leagueoflegends.com/cdn/${v}/img/champion/${row.alias}.png`;
-  return `<div class="avatar"><img src="${url}" alt="" onerror="this.parentNode.textContent='${letter}'"></div>`;
+  // 优先用打包进 exe 的本地头像（离线可用），缺失再回退 ddragon，最后退成首字方块
+  const local = `icons/champions/${row.alias}.png`;
+  const remote = `https://ddragon.leagueoflegends.com/cdn/${ddVersion || "16.23.1"}/img/champion/${row.alias}.png`;
+  const fb = `if(this.dataset.fb){this.src=this.dataset.fb;this.dataset.fb=''}else{this.parentNode.textContent='${letter}'}`;
+  return `<div class="avatar"><img src="${local}" data-fb="${remote}" alt="" onerror="${fb}"></div>`;
 }
 
 function wrClass(wr) {

@@ -192,6 +192,10 @@ const OFFICIAL_ARAM: &str = include_str!("../data/aram_official.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct OfficialEntry {
+    /// 官方 augment id —— 与 ResG / HexData 同一套 id（实测 131 条全对、名字零冲突），
+    /// 所以补进来的条目用真实 id，将来统计库补上数据时能直接对上
+    #[serde(default)]
+    id: Option<u64>,
     #[serde(default)]
     name_id: String,
     #[serde(default)]
@@ -200,12 +204,19 @@ struct OfficialEntry {
     name_en: String,
     #[serde(default)]
     rarity: String,
+    #[serde(default)]
+    icon: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct OfficialPool {
     #[serde(default)]
     augments: Vec<OfficialEntry>,
+}
+
+/// 统计站还没命名时给的占位名，形如「海克斯 #3176」
+fn is_placeholder_name(name: &str) -> bool {
+    name.trim().starts_with("海克斯 #")
 }
 
 /// 文本归一化：小写、去空白与标点、常见 OCR 混淆字符归并
@@ -262,11 +273,15 @@ impl Catalog {
         Ok(())
     }
 
-    /// 把官方 ARAM 名单里「目录里还没有」的名字补进来，只用于识别。
+    /// 把官方 ARAM 名单并进识别目录。
     ///
-    /// 幂等：已在目录里的名字跳过，所以重复 finalize 不会堆积。
-    /// 这些条目 `official_only = true`、`games = 0`，推荐侧按「无数据」处理，
-    /// 模糊匹配侧也只在精确 / 编辑距离 ≤1 时才接受（避免 380 个候选择抢走正确答案）。
+    /// 两件事：
+    /// 1. **按 id 补名**：目录里名字是「海克斯 #3176」这种占位的，用官方中文名替换。
+    ///    这类条目本身带着统计（om 967 万局），补上名字推荐立刻可用。
+    /// 2. **补缺**：官方池里目录完全没有的，用官方 id 建条目，`official_only = true`、
+    ///    `games = 0`，只用于识别；将来统计库补上同一 id 的数据会自动接上。
+    ///
+    /// 幂等：同 id 已在目录里就跳过，重复 finalize 不会堆积。
     fn merge_official_aram(&mut self) {
         let Ok(pool) = serde_json::from_str::<OfficialPool>(OFFICIAL_ARAM) else {
             log::warn!("aram_official.json 解析失败，跳过官方名单合并");
@@ -275,17 +290,31 @@ impl Catalog {
         if pool.augments.is_empty() {
             return;
         }
+        let mut by_id: HashMap<u64, usize> =
+            self.augments.iter().enumerate().map(|(i, a)| (a.id, i)).collect();
         let mut seen: std::collections::HashSet<String> =
             self.augments.iter().map(|a| normalize(&a.name)).collect();
         let mut added = 0usize;
-        // 已有官方条目可能已被写进 catalog.json，接着往后编号，避免 id 撞车
-        let mut idx = self.augments.iter().filter(|a| a.official_only).count() as u64;
+        let mut renamed = 0usize;
         for e in &pool.augments {
             let name = e.name.trim();
             let nn = normalize(name);
             // 「？？？」这类纯符号名不参与匹配
             if nn.is_empty() || nn.chars().all(|c| !c.is_alphanumeric()) {
                 continue;
+            }
+            // ① 同 id 已存在：占位名用官方名补全
+            if let Some(id) = e.id {
+                if let Some(&i) = by_id.get(&id) {
+                    let a = &mut self.augments[i];
+                    if is_placeholder_name(&a.name) && normalize(&a.name) != nn {
+                        log::info!("官方名单补名: {} → {}", a.name.trim(), name);
+                        a.name = name.to_string();
+                        a.official_only = false;
+                        renamed += 1;
+                    }
+                    continue;
+                }
             }
             if !seen.insert(nn.clone()) {
                 continue;
@@ -294,9 +323,9 @@ impl Catalog {
                 "silver" | "gold" | "prismatic" => e.rarity.clone(),
                 _ => "silver".to_string(),
             };
+            let id = e.id.unwrap_or(900_000 + added as u64);
             self.augments.push(Augment {
-                // 官方 id 与 ResG id 不同体系，用高位占位避免和真实 id 撞
-                id: 900_000 + idx,
+                id,
                 name: name.to_string(),
                 slug: normalize(&e.name_en),
                 quality,
@@ -310,11 +339,11 @@ impl Catalog {
                 norm_name: nn,
                 norm_slug: String::new(),
             });
-            idx += 1;
+            by_id.insert(id, self.augments.len() - 1);
             added += 1;
         }
-        if added > 0 {
-            log::info!("官方 ARAM 名单补充 {} 个仅识别条目", added);
+        if added > 0 || renamed > 0 {
+            log::info!("官方 ARAM 名单：补名 {} 条 / 新增仅识别条目 {} 条", renamed, added);
         }
     }
 

@@ -87,6 +87,10 @@ hexlite.exe --picker-status   # 选人浮层排障：是否管理员 / LCU 连�
 hexlite.exe --picker-preview  # 启动并直接用样例数据亮出选人浮层（12 秒）
 ```
 
+识别失败时，程序会自动把当时的三张裁剪图、送进 OCR 的预处理图、整屏和 OCR 文本写到
+`%LOCALAPPDATA%\HexLite\debug\offer\`：固定文件是最近一次现场，数字子目录保留历史现场。
+该留证默认开启，可在控制台「03 设置 → 失败留证」关闭。
+
 ## 评分公式
 ```
 base = Hexdata 综合评分（无则 50 + (全局胜率 - 0.5) × 400）

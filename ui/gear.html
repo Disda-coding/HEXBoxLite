@@ -29,9 +29,12 @@
     padding-bottom:2px;margin-bottom:3px;
     border-bottom:1px solid rgba(239,230,210,.22);
   }
-  #who b{font-size:15.5px;font-weight:800;letter-spacing:.03em;}
-  #who i{font-style:normal;font-size:11.5px;color:#f0c14b;font-weight:800;font-family:"Bahnschrift",monospace;}
-  #who em{font-style:normal;font-size:8.5px;color:rgba(239,230,210,.35);margin-left:auto;letter-spacing:.12em;}
+  #who b{
+    font-size:15.5px;font-weight:800;letter-spacing:.03em;
+    flex:0 1 auto;min-width:0;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  #who i{flex:none;font-style:normal;font-size:11.5px;color:#f0c14b;font-weight:800;font-family:"Bahnschrift",monospace;}
   #line{
     display:flex;align-items:baseline;gap:6px;
     font-family:"Bahnschrift",monospace;
@@ -60,7 +63,7 @@
 </head>
 <body>
 <div id="box">
-  <div id="who"><b id="gName">—</b><i id="gWr"></i><em>HEXLITE</em></div>
+  <div id="who"><b id="gName">—</b><i id="gWr"></i></div>
   <div id="line"><span id="gWr2">—</span><span id="gDl"></span><span id="gMeta"></span></div>
   <div id="its"><div id="empty">正在读取出装…</div></div>
 </div>
