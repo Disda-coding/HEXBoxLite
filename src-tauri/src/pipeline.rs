@@ -55,6 +55,12 @@ pub struct Engine {
     /// 最近一次看到成排卡位（选卡界面）的时间：用于自适应轮询 ——
     /// 只有这个时间还热的时候才按全速抓屏，其余时间放慢，别整局都在抓 2.5 次/秒。
     pub last_offer_at: Option<Instant>,
+    /// 检测器上一次给出的卡片几何，归一化到客户区：(各卡中心 x 比例, 中间卡 y 比例)。
+    /// 条带闸门用它决定「去哪几条带上采样」，不依赖分辨率。
+    pub gate_geom: Option<(Vec<f32>, f32)>,
+    /// 上一次真正跑过整窗检测器的时间。闸门只是省开销，不能决定「永远不看」，
+    /// 所以每隔几秒必须放行一次全量检测作为安全网。
+    pub last_detector_at: Option<Instant>,
     /// 左上角出装窗：上一次的几何与内容签名、上次同步时间
     pub gear_geom: Option<(i32, i32, u32, u32)>,
     /// 出装窗高度（CSS px）：由页面实测内容上报，字体/DPI 不同也不会切字
@@ -108,6 +114,8 @@ impl Default for Engine {
             last_hint_seen: false,
             last_hint_check: None,
             last_offer_at: None,
+            gate_geom: None,
+            last_detector_at: None,
             gear_geom: None,
             gear_h_css: GEAR_H_CSS,
             gear_sig: None,
@@ -520,6 +528,87 @@ fn looks_like_offer(crops: &[Crop]) -> bool {
     hits >= 2
 }
 
+// ---------------- 条带闸门 ----------------
+
+/// 闸门每隔这么久必须放行一次全量检测。
+///
+/// 闸门只是省开销的手段，不能成为「永远不看」的理由：万一像素统计在某个
+/// 特殊画质/滤镜下判错了，最多 4 秒后也会真跑一次检测器把画面找回来。
+const GATE_FORCE_MS: u64 = 4_000;
+
+/// 三张卡：横向三等分（中心在 1/6、3/6、5/6）
+const GATE_LAYOUT_3: [f32; 3] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
+/// 四张卡：以中间为轴、间距 0.19 屏宽（26.23「Maestro」的四卡与三卡同尺寸同间距）
+const GATE_LAYOUT_4: [f32; 4] = [0.211, 0.398, 0.602, 0.789];
+/// 卡名行的相对高度（与检测器漏检兜底用的 0.425 同源，1080p / 1440p 实测都对得上）
+const GATE_ROW_Y: f32 = 0.425;
+
+fn gate_centers(n: usize) -> Vec<f32> {
+    if n == 4 {
+        GATE_LAYOUT_4.to_vec()
+    } else {
+        GATE_LAYOUT_3.to_vec()
+    }
+}
+
+/// 条带闸门：先在卡牌该出现的位置读几条小带，用纯像素统计判断「像不像选卡界面」。
+///
+/// 为什么值得做：整窗抓屏 + 512×512 检测器 + 3~4 遍 OCR 是一轮 p50 130ms 的全部来源，
+/// 而一局里真正开着选卡界面的时间不到 5%。闸门只花 3 次 600×90 的小区域抓图
+/// （WGC 下各 1~2ms），不像就整轮跳过 —— 战斗画面的常态开销直接掉一个数量级。
+///
+/// 判定用的是和 [`looks_like_offer`] 完全相同的那套像素统计（std / 金色占比），
+/// 所以「闸门说像」和「裁剪图看起来像」是同一个口径，不会出现两套标准打架。
+fn offer_band_gate(state: &Shared, force: bool) -> bool {
+    let (geom, last) = {
+        let e = state.engine.lock().unwrap();
+        (e.gate_geom.clone(), e.last_detector_at)
+    };
+    let overdue = last
+        .map(|t| t.elapsed() >= Duration::from_millis(GATE_FORCE_MS))
+        .unwrap_or(true);
+    if force || overdue {
+        return true;
+    }
+    let Some((rx, ry, rw, rh)) = capture::game_client_rect() else { return true };
+    if rw <= 0 || rh <= 0 {
+        return true;
+    }
+    // 优先用检测器上次真正给出的位置（分辨率无关）；没有就按行业排布估一遍。
+    let (xs, fy) = match geom {
+        Some((xs, y)) if xs.len() >= 3 => (xs, y),
+        _ => (gate_centers(3), GATE_ROW_Y),
+    };
+    let bw = ((rw as f32 * 0.17).round() as i32).clamp(220, 620).min(rw);
+    let bh = ((rh as f32 * 0.062).round() as i32).clamp(48, 90).min(rh);
+    let cy = ry + (rh as f32 * fy).round() as i32;
+    let by = (cy - bh / 2).clamp(ry, (ry + rh - bh).max(ry));
+    // 整行宽带一次抓完，再在本地切成每张卡那一块。
+    //
+    // 不能按卡抓三次：WGC 单次抓取有约一帧的等帧延迟（实测 563×89 要 17.6ms，
+    // 而 2560×90 也就 18ms —— 成本几乎与面积无关，卡在「等下一帧」上），
+    // 抓三次等于把这个延迟付三遍。一次抓完整行，闸门从 ~50ms 降到 ~18ms。
+    let Ok(band) = capture::capture_rect_band(rx, by, rw, bh) else { return true };
+    let mut hits = 0usize;
+    for fx in xs.iter() {
+        let cx = (rw as f32 * fx).round() as i32;
+        let x = (cx - bw / 2).clamp(0, (rw - bw).max(0));
+        let Ok(img) = grab_rect_of(&band, x, 0, bw as u32, bh as u32) else { continue };
+        let c = analyze(&img);
+        if c.std > 8.0 && c.gold > 0.002 && c.gold < 0.5 {
+            hits += 1;
+        }
+    }
+    let like = hits >= 2;
+    if !like {
+        let mut e = state.engine.lock().unwrap();
+        if !e.overlay_visible || !e.in_round {
+            e.status = "等待三选一界面…".into();
+        }
+    }
+    like
+}
+
 fn signature(crops: &[Crop]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for c in crops {
@@ -547,19 +636,14 @@ pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
         return None;
     }
     if let Some(t) = e.last_tick {
-        // 自适应节流：刚看到成排卡位（选卡界面开着）才按设置的全速抓；
-        // 其余时间放慢到 3 倍（默认 250ms → 750ms）。
+        // 轮询间隔。
         //
-        // 为什么：每抓一次整窗都要从游戏窗口 readback 一次。竞品在 4K / 7900 XTX 上
-        // 实测整窗 GDI 读一次会让游戏卡 75~108ms（GPU 只花 1ms，卡的是 flip-model
-        // 窗口的 CPU 回读）。我们原来 2.4 次/秒的抓屏，等于整局一直给游戏加卡顿源，
-        // 自己也一直占着 30% 单核。选卡界面只占一局里很短的时间，没必要全程全速。
-        let hot = e.last_offer_at.map(|t| t.elapsed() < Duration::from_secs(4)).unwrap_or(false);
-        let interval_ms = if hot {
-            s.poll_interval_ms.min(2000)
-        } else {
-            (s.poll_interval_ms.saturating_mul(3)).clamp(500, 1200)
-        };
+        // 上一版这里在「没看到卡位」时放慢 3 倍，是因为那时每轮都要整窗抓屏 +
+        // 跑一次 512×512 检测器（实测 p50 130ms、p90 197ms）。现在条带闸门把
+        // 非选卡的一轮压到「一条 2560×89 横带 + 几张卡的像素统计」≈ 7ms，
+        // 整窗与检测器只在闸门放行时才跑，所以没必要再拖慢：
+        // 恢复按设置的全速，选卡界面一出现就能在 250ms 内发现。
+        let interval_ms = s.poll_interval_ms.clamp(150, 2000);
         if t.elapsed() < Duration::from_millis(interval_ms) {
             return None;
         }
@@ -703,22 +787,28 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     let mut centers: Option<Vec<(i32, i32)>> = None;
     let mut crops: Vec<Crop> = vec![];
     let mut detector_ran = false;
+    // 条带闸门判定「现在不是选卡界面」：整轮不抓整窗、不跑检测器、不做 OCR。
+    let mut gated_out = false;
     if s.use_detector && !custom && crate::locator::default_model().is_some() {
-        detector_ran = true;
-        match detect_crops(state, s) {
-            Ok(Some((c, cs))) => {
-                crops = c;
-                centers = Some(cs);
+        if offer_band_gate(state, force) {
+            detector_ran = true;
+            match detect_crops(state, s) {
+                Ok(Some((c, cs))) => {
+                    crops = c;
+                    centers = Some(cs);
+                }
+                Ok(None) => {}
+                Err(err) => log::warn!("检测器定位失败，回退固定坐标: {:#}", err),
             }
-            Ok(None) => {}
-            Err(err) => log::warn!("检测器定位失败，回退固定坐标: {:#}", err),
+        } else {
+            gated_out = true;
         }
     }
     // 检测器能跑但没找到合规的三卡布局：说明当前不是三选一界面，别再拿固定坐标瞎截。
     // 实机教训：按「连续 N 帧 miss 就兜底固定坐标」会在战斗画面里反复截出垃圾文字，
     // 还会把错误内容当三选一显示出来，所以只在检测器完全跑不起来时才用固定坐标。
     let _ = state.engine.lock().unwrap().miss_count;
-    if crops.is_empty() && !detector_ran {
+    if crops.is_empty() && !detector_ran && !gated_out {
         let rects = s.augment_rects();
         for r in &rects {
             match capture::capture_rect(ax + r.x, ay + r.y, r.width, r.height) {
@@ -738,7 +828,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     // 以前只判 in_aram_game()，于是整局战斗画面每 250ms 都被三等分裁三块去 OCR
     // （日志里成片「条戮时同到了 / 彈球 / 木动如」），面板看着一直在识别，
     // 实际永远 0 确认、浮层永远不弹 —— 正是「面板在动、游戏里没窗口」的来源。
-    if crops.is_empty() && !custom && in_aram_game() && offer_hint_gate(state) {
+    if crops.is_empty() && !custom && !gated_out && in_aram_game() && offer_hint_gate(state) {
         if let Some((rx, ry, rw, rh)) = capture::game_client_rect() {
             let fw = (((rw as f32 / 3.0) * 0.82).round().max(260.0).min(560.0) as i32).min(rw);
             let fh = (((rh as f32) * 0.062).round().max(52.0).min(86.0) as i32).min(rh);
@@ -769,7 +859,10 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         if n == 1 && s.dump_offer_crops && (meaningful || in_champ_select) {
             dump_offer_failure(&crops, &[]);
         }
-        if n == 1 || n % 4 == 0 {
+        // 英雄列表补位只对客户端（选人界面）有意义：HERO_RECTS 是按 1280×720 的
+        // 客户端 UI 排的，在战斗画面上 OCR 这 5 块纯属给噪声做识别 ——
+        // 5 次抓图 + 5 次 OCR 约 200ms，每 4 轮一次，是「后台一直在跑」的隐形大头。
+        if (n == 1 || n % 4 == 0) && capture::client_active() {
             if try_hero_list(app, state, s, ox, oy, game_scale) {
                 // 命中后不要立刻重扫：间隔 3 轮（约 750ms）再看一次，降低 CPU
                 state.engine.lock().unwrap().miss_count = 3;
@@ -792,7 +885,14 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         // 推荐要一直挂到本轮海克斯选完。选完的判据是「海克斯卡没了」且
         // 「下方隐藏海克斯的框也没了」；刷新动画期间后者仍在，所以不会误收。
         // 两步都在锁外：截图/OCR 慢或卡住都不影响 engine 锁。
-        let hint = hide_hint_visible(state);
+        //
+        // 只有浮层真的挂着（或这一轮还没收尾）才值得花一次 OCR 去确认「选完了没」：
+        // 战斗画面里浮层早就收了，再 OCR 一遍底部提示纯属白烧 CPU。
+        let need_close_check = {
+            let e = state.engine.lock().unwrap();
+            e.overlay_visible || e.in_round
+        };
+        let hint = need_close_check && hide_hint_visible(state);
         let snap = crate::picker::snapshot();
         let mut e = state.engine.lock().unwrap();
         e.hide_hint_misses = if hint { 0 } else { e.hide_hint_misses.saturating_add(1) };
@@ -922,6 +1022,32 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
     }
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    // 一整排里认出不到 2 张时，把没读出来的槽位上下挪一挪重读（最多 2 个槽、每个 2 个位置）。
+    // 多帧累计器只吃「一帧一条观测」，所以这一步是替槽位挑最好的位置，不是多投几票。
+    {
+        let matched_now = obs.iter().filter(|o| o.augment_index.is_some()).count();
+        if matched_now < 2 && obs.len() >= 3 {
+            if let Some(cs) = centers.as_ref() {
+                let fw = crops.first().map(|c| c.img.width as i32).unwrap_or(400);
+                let fh = crops.first().map(|c| c.img.height as i32).unwrap_or(72);
+                let budget = if matched_now == 0 { 2 } else { 1 };
+                let todo: Vec<usize> = (0..obs.len())
+                    .filter(|i| obs[*i].augment_index.is_none())
+                    .take(budget)
+                    .collect();
+                for i in todo {
+                    let Some((cx, cy)) = cs.get(i).copied() else { continue };
+                    if let Some((m, text)) = reread_shifted(state, &cat, s, cx, cy, fw, fh) {
+                        log::info!("槽{} 原位没读出来，换位重读命中「{}」{:.0} 分", i, text, m.score);
+                        if i < raws.len() {
+                            raws[i] = (text, m.score);
+                        }
+                        obs[i] = crate::stability::Observation::new(Some(m.augment_index), m.score, m.ocr_confidence);
+                    }
+                }
+            }
+        }
+    }
     log::info!(
         "识别完成 {}ms/OCR {}ms 单帧命中 {}/{}: {}",
         total_ms as i64,
@@ -1216,6 +1342,8 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
     }
     let (rx, ry, rw, rh) = capture::game_client_rect().unwrap_or((0, 0, s.game_width as i32, s.game_height as i32));
     let full = capture::capture_rect(rx, ry, rw, rh)?;
+    // 记一笔「整窗检测器刚刚跑过」：条带闸门靠这个时间决定什么时候必须放行全量检测
+    state.engine.lock().unwrap().last_detector_at = Some(Instant::now());
     let centers = {
         let mut g = state.detector.lock().unwrap();
         g.as_mut().unwrap().centers(&full)?
@@ -1250,16 +1378,125 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
     let mut ys: Vec<f32> = centers.iter().map(|c| c.1).collect();
     ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let row_y = ys[ys.len() / 2];
+    // 把这一排的几何归一化后留给条带闸门：下次不用跑检测器就能知道去哪采样
+    {
+        let xs: Vec<f32> = centers.iter().map(|c| c.0 / rw.max(1) as f32).collect();
+        state.engine.lock().unwrap().gate_geom = Some((xs, row_y / rh.max(1) as f32));
+    }
+    // 裁之前先看大一圈：标题行未必正好落在检测器给的中心上（同一份模型的
+    // 盒心会飘 ±1% 卡高，窗口化时还有边框偏差）。在大框里用像素找「最亮的那一行字」，
+    // 找到了就按它裁，找不到就还按检测器的中心裁 —— 只在有明确证据时才改。
+    const TALL_H: i32 = 190;
     let mut crops = vec![];
     let mut scr = vec![];
     for (cx, _) in centers.iter() {
         let x = (*cx as i32 - fw / 2).max(0);
-        let y = (row_y as i32 - fh / 2).max(0);
+        let ty = (row_y as i32 - TALL_H / 2).max(0);
+        let tall = grab_rect_of(&full, x, ty, fw as u32, TALL_H as u32)?;
+        let expect = (row_y as i32 - ty).clamp(0, (tall.height as i32 - fh).max(0)) as usize;
+        let off = title_row_offset(&tall, fh as usize, expect);
+        let cy = ty + off as i32 + fh / 2;
+        let y = (cy - fh / 2).clamp(0, (full.height as i32 - fh).max(0));
         let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
         crops.push(analyze(&img));
-        scr.push((rx + *cx as i32, ry + row_y as i32));
+        scr.push((rx + *cx as i32, ry + cy));
     }
     Ok(Some((crops, scr)))
+}
+
+/// 在一张「卡片上半部分」的图里找标题文字所在的那一行，返回裁框顶部相对图顶的偏移。
+///
+/// 判据是逐行统计「亮字 / 金字」像素：符文名是整张卡里最亮、最密的一行文字，
+/// 卡片正文和背景都压不过它。比例系数 `expect` 是检测器给的位置。
+///
+/// **只在有明确证据时才改位置**：最佳位置的亮像素量必须超过原位置 35%，
+/// 且本身占到采样点的 2% 以上。这样误判的上限是「什么都没变」，
+/// 不会因为卡片花纹里一块亮斑把裁框拽走。
+pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
+    let h = img.height as usize;
+    let w = img.width as usize;
+    if w == 0 || h <= win_h {
+        return 0;
+    }
+    let expect = expect.min(h - win_h);
+    let mut rows = vec![0u32; h];
+    for y in 0..h {
+        let base = y * w * 3;
+        let mut c = 0u32;
+        for x in (0..w).step_by(2) {
+            let i = base + x * 3;
+            let (r, g, b) = (img.data[i] as u32, img.data[i + 1] as u32, img.data[i + 2] as u32);
+            // 亮白字或金/红字：海克斯卡名都是这两种，正文是灰白小字、密度低得多
+            if r.max(g).max(b) >= 170 || (r >= 150 && r > b + 30) {
+                c += 1;
+            }
+        }
+        rows[y] = c;
+    }
+    let sum_at = |top: usize| -> u64 { rows[top..top + win_h].iter().map(|v| *v as u64).sum() };
+    let base = sum_at(expect);
+    // 只在原位附近 ±38px 搜（约 1.5 倍行高）：更远的偏移应该由「整排 y 取中位数」解决
+    const REACH: i32 = 38;
+    let lo = (expect as i32 - REACH).max(0) as usize;
+    let hi = ((expect as i32 + REACH) as usize).min(h - win_h);
+    if hi < lo {
+        return expect;
+    }
+    let (mut best_top, mut best) = (expect, base);
+    for top in lo..=hi {
+        let v = sum_at(top);
+        if v > best {
+            best = v;
+            best_top = top;
+        }
+    }
+    // 采样点 = win_h × ceil(w/2)；亮像素至少要占到 2% 才算「这里真的有标题」
+    let samples = (win_h * w.div_ceil(2)) as u64;
+    let floor = (samples as f64 * 0.02) as u64;
+    if best >= floor && (best as f64) > (base as f64) * 1.35 {
+        best_top
+    } else {
+        expect
+    }
+}
+
+/// 有槽位读不出来时，把裁框上下挪一挪重读，取匹配分最高的那个位置。
+///
+/// 对应竞品 OCR 边车的 VARIANTS 做法：主条带读不出来就试上下偏移的变体，
+/// 取最高分。代价只有一次小区域抓图 + 一次 OCR，仅对「这轮整体没认够」的
+/// 1~2 个槽位触发，不是每帧都做。
+fn reread_shifted(
+    state: &Shared,
+    cat: &crate::catalog::Catalog,
+    s: &Settings,
+    cx: i32,
+    cy: i32,
+    fw: i32,
+    fh: i32,
+) -> Option<(crate::matcher::MatchResult, String)> {
+    // ±32% 裁框高：覆盖「标题整体偏出框」的大半情形，又不至于挪到隔壁一行字
+    let step = ((fh as f32) * 0.32).round() as i32;
+    let mut best: Option<(crate::matcher::MatchResult, String)> = None;
+    for dy in [-step, step] {
+        let Ok(img) = capture::capture_rect(cx - fw / 2, cy - fh / 2 + dy, fw, fh) else { continue };
+        let p = preprocess(&img, None);
+        let rec = {
+            let Ok(mut g) = state.ocr.lock() else { continue };
+            let Some(engine) = g.as_mut() else { continue };
+            engine.recognize(&p).ok()
+        };
+        let Some(r) = rec else { continue };
+        let text = r.text.trim().to_string();
+        if !plausible_text(&text) {
+            continue;
+        }
+        if let Some(m) = match_augment(&text, r.confidence, cat, s.match_cutoff) {
+            if best.as_ref().map(|b| m.score > b.0.score).unwrap_or(true) {
+                best = Some((m, text));
+            }
+        }
+    }
+    best
 }
 
 /// 把检测器的候选点聚成「一排卡」：按 y 取点数最多的一行（不能用最上面的点当基准，
@@ -1809,6 +2046,63 @@ mod tests {
     /// 同一行的候选点（y 相同），用来验证「一排卡」的挑选
     fn row(xs: &[f32]) -> Vec<(f32, f32)> {
         xs.iter().map(|x| (*x, 465.0)).collect()
+    }
+
+    /// 造一张「卡片上半部分」：深色底 + 指定位置的一条亮字带
+    fn card_with_text(top: u32, bar_h: u32, w: u32, h: u32) -> RgbImage {
+        let mut data = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 3) as usize;
+                let in_bar = y >= top && y < top + bar_h && x > w / 8 && x < w * 7 / 8 && x % 5 != 0;
+                let v: u8 = if in_bar { 235 } else { 22 };
+                data[i] = v;
+                data[i + 1] = if in_bar { 205 } else { 18 };
+                data[i + 2] = if in_bar { 120 } else { 30 };
+            }
+        }
+        RgbImage { width: w, height: h, data }
+    }
+
+    #[test]
+    fn title_row_found_when_detector_center_is_off() {
+        // 标题实际在 40~88，检测器给的位置把裁框放在 72 起（只覆盖到 88 的下半截）
+        let (top, bar) = (40u32, 48u32);
+        let img = card_with_text(top, bar, 400, 190);
+        let got = title_row_offset(&img, 72, 72);
+        // 要求：调整后的裁框完整包住标题行，而不是像原位那样切掉一半
+        assert!(
+            got as u32 <= top && got as u32 + 72 >= top + bar,
+            "裁框没包住标题：窗口顶 {got}，标题 {top}~{}",
+            top + bar
+        );
+    }
+
+    #[test]
+    fn title_row_kept_when_already_centered() {
+        // 标题正好落在检测器给的窗口里（54~126 覆盖 60~108），不该乱动
+        let img = card_with_text(60, 48, 400, 190);
+        let got = title_row_offset(&img, 72, 54);
+        assert!(got.abs_diff(54) <= 8, "不该大幅挪动，实际 {got}");
+    }
+
+    #[test]
+    fn title_row_falls_back_on_blank_card() {
+        // 整块没字：原样返回，别把裁框拽到花纹上
+        let flat = RgbImage { width: 400, height: 190, data: vec![18u8; 400 * 190 * 3] };
+        assert_eq!(title_row_offset(&flat, 72, 40), 40);
+    }
+
+    #[test]
+    fn gate_layout_matches_observed_geometry() {
+        // 1920 宽三卡：405 / 960 / 1515 ≈ 1/6, 1/2, 5/6
+        let xs = gate_centers(3);
+        assert!((xs[0] * 1920.0 - 320.0).abs() < 2.0);
+        assert!((xs[1] * 1920.0 - 960.0).abs() < 2.0);
+        // 2560 宽四卡（实测 540 / 1020 / 1540 / 2020）
+        let x4 = gate_centers(4);
+        assert!((x4[0] * 2560.0 - 540.0).abs() < 20.0);
+        assert!((x4[3] * 2560.0 - 2020.0).abs() < 20.0);
     }
 
     #[test]

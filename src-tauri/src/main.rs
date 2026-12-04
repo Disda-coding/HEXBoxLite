@@ -137,6 +137,14 @@ fn main() {
         }
         return;
     }
+    if args.iter().any(|a| a == "--capture-selftest") {
+        // 抓屏自检：GDI vs WGC 同区域对比，验证 WGC 能出帧且坐标对齐
+        if let Err(e) = hexlite_lib::capture_probe::run() {
+            eprintln!("抓屏自检失败: {:#}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--selftest") {
         if let Err(e) = hexlite_lib::selftest::run() {
             eprintln!("自检失败: {:#}", e);

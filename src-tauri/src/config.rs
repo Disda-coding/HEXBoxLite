@@ -42,8 +42,11 @@ pub struct Settings {
     pub debug_dir: Option<PathBuf>,
     /// 用卡牌检测器自动定位三张卡（本机有 own-card-detector.onnx 时生效），关闭则用固定坐标
     pub use_detector: bool,
-    /// 抓屏方式：auto（GDI 为主，纯黑帧转 WGC）/ gdi / wgc
+    /// 抓屏方式：wgc（默认，WGC 为主、失败自动退 GDI）/ auto（GDI 为主，纯黑帧转 WGC）/ gdi
     pub capture_backend: String,
+    /// 老配置里 capture_backend 的默认值是 auto（GDI 为主）。这个标记只用于
+    /// 把那次「旧默认」一次性迁到新的 WGC 默认，用户自己选过的值不会被反复覆盖。
+    pub capture_backend_v2: bool,
     /// 三选一判定失败时，把三张裁剪图和整屏存到 debug 目录（排障用）
     pub dump_offer_crops: bool,
     /// 更新清单地址（默认指向 GitHub Release 的 latest.json，留空即用默认）
@@ -82,7 +85,8 @@ impl Default for Settings {
             gear_pos_y: 0,
             debug_dir: None,
             use_detector: true,
-            capture_backend: "auto".into(),
+            capture_backend: "wgc".into(),
+            capture_backend_v2: true,
             dump_offer_crops: true,
             update_url: crate::update::MANIFEST_URL_DEFAULT.to_string(),
             update_auto_check: true,
@@ -103,7 +107,18 @@ impl Settings {
             return Ok(s);
         }
         let txt = std::fs::read_to_string(&p).with_context(|| format!("读取设置失败: {}", p.display()))?;
-        Ok(serde_json::from_str(&txt).unwrap_or_default())
+        let mut s: Self = serde_json::from_str(&txt).unwrap_or_default();
+        // 一次性迁移：老版本的「auto」就是默认值（GDI 为主，会整窗 BitBlt 卡游戏一帧）。
+        // 新默认改成 WGC 后，把没动过这个选项的配置搬过来；迁移过就不再碰，
+        // 用户之后自己选 auto / gdi 都会照原样保存。
+        if !s.capture_backend_v2 {
+            s.capture_backend_v2 = true;
+            if s.capture_backend.trim().eq_ignore_ascii_case("auto") {
+                s.capture_backend = "wgc".into();
+            }
+            let _ = s.save();
+        }
+        Ok(s)
     }
 
     pub fn save(&self) -> Result<()> {

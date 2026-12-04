@@ -282,12 +282,17 @@
       const c = state.capture || {};
       let txt;
       if (c.mode === 'gdi') txt = 'GDI';
-      else if (c.mode === 'wgc') txt = c.wgc_available ? 'WGC' : 'WGC 不可用';
-      else txt = `自动 · ${c.last || 'GDI'}`;
-      if (c.wgc_ok) txt += ` · WGC ${c.wgc_ok} 帧`;
+      else if (c.mode === 'wgc') {
+        // WGC 为主：健康时直接用；连续失败会自动退回 GDI，这里如实显示，
+        // 免得用户以为「选了 WGC 就一定在用 WGC」
+        if (!c.wgc_available) txt = 'WGC 不可用 · 已用 GDI';
+        else if (c.wgc_healthy === false) txt = `WGC 连续失败 ${c.wgc_streak || 0} 次 · 已退回 GDI`;
+        else txt = c.last === 'WGC' ? 'WGC' : 'WGC（本帧走 GDI）';
+      } else txt = `自动 · ${c.last || 'GDI'}`;
+      if (c.wgc_ok) txt += ` · ${c.wgc_ok} 帧`;
       else if (c.gdi_blank && !c.wgc_available) txt += ` · 黑屏 ${c.gdi_blank}`;
       $('kvCapture').textContent = txt;
-      $('kvCapture').title = c.wgc_error || (c.wgc_available ? '' : '本机不支持 Windows Graphics Capture');
+      $('kvCapture').title = c.wgc_error || (c.wgc_available ? 'WGC 抓屏中；出错会自动用 GDI 顶上这一帧' : '本机不支持 Windows Graphics Capture');
     }
 
     /* 浮窗图章 */
@@ -605,7 +610,7 @@
     $('inCutoff').value = s.match_cutoff;
     $('inConfirm').value = Math.round((s.confirm_min_confidence == null ? 0.62 : s.confirm_min_confidence) * 100);
     $('inFrames').value = s.confirm_min_frames == null ? 2 : s.confirm_min_frames;
-    if ($('selCapture')) $('selCapture').value = s.capture_backend || 'auto';
+    if ($('selCapture')) $('selCapture').value = s.capture_backend || 'wgc';
     if ($('inUpdUrl')) $('inUpdUrl').value = s.update_url || '';
     if ($('inUpdAuto')) $('inUpdAuto').checked = s.update_auto_check !== false;
     $('inLcu').checked = !!s.lcu_enabled;
@@ -1292,7 +1297,7 @@
         match_cutoff: Number($('inCutoff').value || 78),
         confirm_min_confidence: Number($('inConfirm').value || 62) / 100,
         confirm_min_frames: Number($('inFrames').value || 2),
-        capture_backend: $('selCapture') ? $('selCapture').value : 'auto',
+        capture_backend: $('selCapture') ? $('selCapture').value : 'wgc',
         update_url: $('inUpdUrl') ? $('inUpdUrl').value.trim() : '',
         update_auto_check: $('inUpdAuto') ? $('inUpdAuto').checked : true,
         lcu_enabled: $('inLcu').checked,

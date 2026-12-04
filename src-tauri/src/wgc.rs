@@ -35,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -151,6 +151,34 @@ fn client_origin(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// 抓帧内容的左上角与尺寸。
+///
+/// `CreateForWindow` 抓到的是**整个窗口**（含标题栏/边框），不是客户区。
+/// 以前这里用客户区原点当帧原点，于是窗口化模式下所有裁剪都往下偏了一个标题栏
+/// 的高度（~31px）—— 400×72 的裁框偏 31px，标题基本就出框了。
+/// `DWMWA_EXTENDED_FRAME_BOUNDS` 给的正是「不含投影阴影的窗口矩形」，
+/// 和 WGC 帧一一对应；取不到再退回 `GetWindowRect`。
+fn window_frame(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    unsafe {
+        let mut rc = RECT::default();
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rc as *mut RECT as *mut core::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if hr.is_ok() && rc.right > rc.left && rc.bottom > rc.top {
+            return Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+        }
+        let mut rc2 = RECT::default();
+        if GetWindowRect(hwnd, &mut rc2).is_err() || rc2.right <= rc2.left {
+            return None;
+        }
+        Some((rc2.left, rc2.top, rc2.right - rc2.left, rc2.bottom - rc2.top))
+    }
+}
+
 impl Grabber {
     fn new(target: Target) -> Result<Self> {
         unsafe {
@@ -197,8 +225,11 @@ impl Grabber {
 
             let origin = match target {
                 Target::Window(h) => {
-                    let (x, y, _, _) = client_origin(HWND(h as *mut core::ffi::c_void))
-                        .ok_or_else(|| anyhow!("读不到窗口客户区位置"))?;
+                    // 帧是「整个窗口」（含标题栏），原点必须用窗口矩形而不是客户区，
+                    // 否则窗口化模式下所有裁剪都会偏一个标题栏的高度。
+                    let (x, y, _, _) = window_frame(HWND(h as *mut core::ffi::c_void))
+                        .or_else(|| client_origin(HWND(h as *mut core::ffi::c_void)))
+                        .ok_or_else(|| anyhow!("读不到窗口位置"))?;
                     (x, y)
                 }
                 Target::Monitor(h) => {
@@ -424,10 +455,12 @@ pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
     // 目标或尺寸变了就重建会话（重建有 ~100ms 开销，只在切换时付一次）
     let stale = match guard.as_ref() {
         Some(g) => g.target != target || {
-            // 窗口可能被拉伸：尺寸不符时也重建，否则裁剪会越界
+            // 窗口可能被拉伸：尺寸不符时也重建，否则裁剪会越界。
+            // 容差 2px：DWM 的扩展边框和 item.Size() 之间偶尔差一个像素，
+            // 用严格相等会导致每帧都重建会话（比不建还慢）。
             match target {
-                Target::Window(hwnd) => client_origin(HWND(hwnd as *mut core::ffi::c_void))
-                    .map(|(_, _, cw, ch)| (cw, ch) != g.size)
+                Target::Window(hwnd) => window_frame(HWND(hwnd as *mut core::ffi::c_void))
+                    .map(|(_, _, cw, ch)| (cw - g.size.0).abs() > 2 || (ch - g.size.1).abs() > 2)
                     .unwrap_or(true),
                 Target::Monitor(_) => false,
             }

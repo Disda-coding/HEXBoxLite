@@ -10,7 +10,10 @@
 - **Tauri 2（Rust + WebView2）**：主程序、叠加层窗口、全局热键、LCU 只读接口
 - **onnxruntime（动态加载 DLL）+ PP-OCRv5 mobile rec**：中文识别，固定区域裁剪，**不做文本检测**
 - **RapidFuzz**：识别文本与 239 个符文名的模糊匹配
-- **GDI BitBlt**：按预设坐标只截 3 个 347×63 的小区域，实测全屏游戏下可正常取图
+- **WGC（Windows Graphics Capture）为主 + GDI 兜底**：默认走 WGC（只回读需要的那块矩形，
+  不会像整窗 BitBlt 那样让游戏掉一帧），失败或拿到死黑帧时当场用 GDI 顶上，连续失败自动退避重试
+- **条带闸门 + 卡牌检测器**：先用一条整行宽带做像素统计，判断「不是选卡界面」就整轮跳过检测器与 OCR
+- **PP-OCRv5 + 标题行像素定位**：裁框前先在卡片上半部找最亮的那行字，读不出来的槽位再上下换位重读
 
 ## 实测性能（2K / 2560×1440，Windows 缩放 100%）
 | 项目 | 结果 |
@@ -26,8 +29,9 @@
 ```
 HexLite/
 ├─ src-tauri/           Rust 主程序
-│  ├─ src/capture.rs      截屏入口（GDI 为主，纯黑帧转 WGC）/ 游戏窗口定位
-│  ├─ src/wgc.rs          Windows Graphics Capture 兜底抓屏
+│  ├─ src/capture.rs      截屏入口（WGC 为主，失败自动退 GDI）/ 游戏窗口定位
+│  ├─ src/wgc.rs          Windows Graphics Capture 抓屏（帧原点按 DWM 窗口矩形，含标题栏）
+│  ├─ src/capture_probe.rs 抓屏自检：GDI 与 WGC 同区域比对、垂直偏移测量
 │  ├─ src/preprocess.rs   灰度·对比度拉伸·反色·缩放到高 48
 │  ├─ src/ocr.rs          PP-OCRv5 推理 + CTC 贪心解码
 │  ├─ src/matcher.rs      模糊匹配（分级阈值）

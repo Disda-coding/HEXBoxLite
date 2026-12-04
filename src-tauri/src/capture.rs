@@ -1,8 +1,13 @@
 //! 屏幕区域截图（物理像素），以及游戏窗口定位。
 //!
-//! 主路径是 GDI `BitBlt`（快、零依赖），但独占全屏 / 硬件叠加场景下会拿到纯黑帧。
-//! 所以 [`capture_rect`] 是个带兜底的入口：GDI 正常就直接用，拿到纯黑再走
-//! [`crate::wgc`]（Windows Graphics Capture）。抓屏方式可以在设置里固定成 GDI 或 WGC。
+//! 默认走 [`crate::wgc`]（Windows Graphics Capture）：它从 DWM 合成帧取图，
+//! 只把需要的那块矩形拷进 staging 纹理，不会像 GDI `BitBlt` 那样让 flip-model
+//! 窗口（游戏）卡一整帧。抓屏方式可以在设置里改成 `auto`（GDI 为主，纯黑帧转 WGC）
+//! 或 `gdi`（只用老路径）。
+//!
+//! WGC 不是无条件可用：驱动 / 独显直连 / 受保护内容都可能让它返回错误或黑帧。
+//! 所以 [`capture_rect`] 里带健康检查：WGC 出错或拿到死黑帧就当场用 GDI 顶上这一帧，
+//! 连续失败按 1.5s→60s 退避，恢复正常后自动回到 WGC —— 不需要用户手动切。
 use anyhow::{anyhow, Result};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -195,28 +200,28 @@ pub fn capture_rect_gdi(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
 /// 抓屏方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
-    /// 先 GDI，纯黑帧再转 WGC
+    /// 先 WGC，失败或黑帧当场用 GDI 顶上（默认）
+    Wgc,
+    /// 先 GDI，纯黑帧再转 WGC（老行为）
     Auto,
     /// 只用 GDI
     Gdi,
-    /// 只用 WGC
-    Wgc,
 }
 
 impl Backend {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "gdi" => Backend::Gdi,
-            "wgc" => Backend::Wgc,
-            _ => Backend::Auto,
+            "auto" => Backend::Auto,
+            _ => Backend::Wgc,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Backend::Wgc => "wgc",
             Backend::Auto => "auto",
             Backend::Gdi => "gdi",
-            Backend::Wgc => "wgc",
         }
     }
 }
@@ -225,13 +230,17 @@ const B_AUTO: u8 = 0;
 const B_GDI: u8 = 1;
 const B_WGC: u8 = 2;
 
-static BACKEND: AtomicU8 = AtomicU8::new(B_AUTO);
+static BACKEND: AtomicU8 = AtomicU8::new(B_WGC);
 /// 最近一次真正拿到帧的后端：0 = GDI，1 = WGC
 static LAST_USED: AtomicU8 = AtomicU8::new(0);
 static GDI_OK: AtomicU64 = AtomicU64::new(0);
 static GDI_BLANK: AtomicU64 = AtomicU64::new(0);
 static WGC_OK: AtomicU64 = AtomicU64::new(0);
 static WGC_FAIL: AtomicU64 = AtomicU64::new(0);
+/// WGC 连续失败次数：归零代表这一路是健康的
+static WGC_STREAK: AtomicU64 = AtomicU64::new(0);
+/// WGC 冷却截止（unix ms）：连续失败后先别每帧都去建会话
+static WGC_COOLDOWN_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 /// 纯黑帧之后多久才允许再试一次 WGC，避免一屏黑就一直重试
 const WGC_RETRY_GAP: Duration = Duration::from_millis(800);
@@ -246,7 +255,10 @@ pub fn set_backend(b: Backend) {
         },
         Ordering::Relaxed,
     );
-    if b == Backend::Gdi {
+    // 换后端等于重新给 WGC 一次机会：清掉上次运行攒下的失败计数
+    WGC_STREAK.store(0, Ordering::Relaxed);
+    WGC_COOLDOWN_UNTIL.store(0, Ordering::Relaxed);
+    if b != Backend::Wgc {
         crate::wgc::release();
     }
 }
@@ -261,12 +273,16 @@ pub fn backend() -> Backend {
 
 /// 抓屏现状，给控制台「机器状态」用
 pub struct CaptureReport {
-    /// 设置值：auto / gdi / wgc
+    /// 设置值：wgc / auto / gdi
     pub mode: &'static str,
     /// 最近一次成功取帧用的后端：GDI / WGC
     pub last: &'static str,
     pub wgc_available: bool,
     pub wgc_active: bool,
+    /// WGC 是否健康：连续失败到 5 次就会在当前运行期内基本退回 GDI
+    pub wgc_healthy: bool,
+    /// WGC 连续失败次数
+    pub wgc_streak: u64,
     pub gdi_ok: u64,
     pub gdi_blank: u64,
     pub wgc_ok: u64,
@@ -277,11 +293,14 @@ pub struct CaptureReport {
 
 pub fn report() -> CaptureReport {
     let (wgc_available, _frames, wgc_error, wgc_ms) = crate::wgc::status();
+    let streak = WGC_STREAK.load(Ordering::Relaxed);
     CaptureReport {
         mode: backend().as_str(),
         last: if LAST_USED.load(Ordering::Relaxed) == 1 { "WGC" } else { "GDI" },
         wgc_available: wgc_available || crate::wgc::available(),
         wgc_active: crate::wgc::active(),
+        wgc_healthy: streak < 5,
+        wgc_streak: streak,
         gdi_ok: GDI_OK.load(Ordering::Relaxed),
         gdi_blank: GDI_BLANK.load(Ordering::Relaxed),
         wgc_ok: WGC_OK.load(Ordering::Relaxed),
@@ -299,6 +318,8 @@ pub fn report_json() -> serde_json::Value {
         "last": r.last,
         "wgc_available": r.wgc_available,
         "wgc_active": r.wgc_active,
+        "wgc_healthy": r.wgc_healthy,
+        "wgc_streak": r.wgc_streak,
         "gdi_ok": r.gdi_ok,
         "gdi_blank": r.gdi_blank,
         "wgc_ok": r.wgc_ok,
@@ -369,6 +390,37 @@ fn now_ms() -> u64 {
 /// 超时后本轮返回错误并进入冷却（冷却期内直接失败，不再新起线程），
 /// 系统恢复后自动继续。
 pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
+    with_timeout(move || capture_rect_inner(x, y, w, h))
+}
+
+/// 抓一条薄带：**优先 GDI**，和整窗抓屏的选择相反。
+///
+/// 本机实测（2560×1440、Windows 缩放 100%）：
+/// * 整窗 2560×1440 —— GDI 42ms / WGC **10.6ms**（WGC 快 4 倍，赢在不用整屏回读）
+/// * 薄带 435×89    —— GDI **7.0ms** / WGC 17.1ms
+/// * 整行带 2560×89 —— GDI **7.0ms** / WGC 18.1ms
+///
+/// 薄带的成本几乎与面积无关：WGC 每次要等下一帧（一帧 16.7ms），这个延迟摊不掉；
+/// 而 GDI 读 89px 高的横条只是整窗 BitBlt 的 1/16，实测也不影响游戏帧率。
+/// 所以条带闸门、标题行探测这类小区域一律走这里，整窗再走 WGC。
+///
+/// 独占全屏 / HDR 下 GDI 可能给死黑帧，此时转 WGC；两边都不行就把 GDI 原图交回，
+/// 行为至少和改造前一致。
+pub fn capture_rect_band(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
+    with_timeout(move || match capture_rect_gdi(x, y, w, h) {
+        Ok(img) if looks_dead(&img) => match crate::wgc::capture_rect(x, y, w, h) {
+            Ok(fix) if fix.width == w as u32 && fix.height == h as u32 => Ok(fix),
+            _ => Ok(img),
+        },
+        Ok(img) => Ok(img),
+        Err(gdi_err) => capture_wgc_first(x, y, w, h).or(Err(gdi_err)),
+    })
+}
+
+fn with_timeout<F>(f: F) -> Result<RgbImage>
+where
+    F: FnOnce() -> Result<RgbImage> + Send + 'static,
+{
     let now = now_ms();
     let until = CAP_STUCK_UNTIL_MS.load(Ordering::Relaxed);
     if now < until {
@@ -376,7 +428,7 @@ pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(capture_rect_inner(x, y, w, h));
+        let _ = tx.send(f());
     });
     match rx.recv_timeout(Duration::from_millis(CAPTURE_TIMEOUT_MS)) {
         Ok(r) => {
@@ -407,13 +459,87 @@ fn capture_rect_inner(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
             LAST_USED.store(0, Ordering::Relaxed);
             Ok(img)
         }
-        Backend::Wgc => {
-            let img = crate::wgc::capture_rect(x, y, w, h)?;
-            WGC_OK.fetch_add(1, Ordering::Relaxed);
-            LAST_USED.store(1, Ordering::Relaxed);
-            Ok(img)
-        }
+        Backend::Wgc => capture_wgc_first(x, y, w, h),
         Backend::Auto => capture_auto(x, y, w, h),
+    }
+}
+
+/// 「死黑帧」：整块几乎全黑，WGC 在受保护内容 / 驱动不兼容时就是这种返回。
+///
+/// 比 [`looks_blank`] 严得多：三选一面板底色本来就暗，`looks_blank` 会把
+/// 「偏暗但有渐变」也算进去，那套判据是给 GDI 兜底用的。这里只用来判断
+/// 「这一帧根本没有内容」，误判成本是白跑一次 GDI，很便宜。
+pub fn looks_dead(img: &RgbImage) -> bool {
+    let total = img.width as usize * img.height as usize;
+    if total == 0 || img.data.len() < total * 3 {
+        return true;
+    }
+    let step = (total / 4000).max(1);
+    let (mut n, mut dark) = (0usize, 0usize);
+    let mut i = 0usize;
+    while i < total {
+        let p = i * 3;
+        if img.data[p].max(img.data[p + 1]).max(img.data[p + 2]) <= 6 {
+            dark += 1;
+        }
+        n += 1;
+        i += step;
+    }
+    n > 0 && dark as f64 / n as f64 > 0.995
+}
+
+/// WGC 主路径：成功就用它，出错或死黑帧当场用 GDI 顶上，不影响这一轮识别。
+///
+/// 连续失败按 1.5s → 60s 退避（第 5 次起一分钟才试一次），成功后计数归零。
+/// 这样「换了个驱动 / 换了个显卡 / 游戏切独占全屏」都不需要用户去设置里改，
+/// 出错期间也不会每帧都付一次建会话的代价。
+fn capture_wgc_first(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
+    let now = now_ms();
+    let cooling = now < WGC_COOLDOWN_UNTIL.load(Ordering::Relaxed);
+    if !cooling {
+        let attempt = crate::wgc::capture_rect(x, y, w, h);
+        // 小区域不判死黑帧：三选一卡片边角、底部提示条这些区域本来就可能是纯黑，
+        // 拿它当证据会把正常的 WGC 判死（GDI 那条路也是同样的道理）。
+        const HEALTH_MIN_AREA: usize = 200_000;
+        let big = (w as usize) * (h as usize) >= HEALTH_MIN_AREA;
+        match attempt {
+            Ok(img) if img.width == w as u32 && img.height == h as u32 => {
+                if big && looks_dead(&img) {
+                    note_wgc_fail(now, "返回死黑帧");
+                } else {
+                    WGC_STREAK.store(0, Ordering::Relaxed);
+                    WGC_OK.fetch_add(1, Ordering::Relaxed);
+                    LAST_USED.store(1, Ordering::Relaxed);
+                    return Ok(img);
+                }
+            }
+            Ok(img) => note_wgc_fail(now, &format!("返回尺寸不符（要 {}x{}，给 {}x{}）", w, h, img.width, img.height)),
+            Err(e) => note_wgc_fail(now, &format!("{e:#}")),
+        }
+    }
+    // 退 GDI 顶这一帧：GDI 也失败才算真失败
+    let img = capture_rect_gdi(x, y, w, h)?;
+    GDI_OK.fetch_add(1, Ordering::Relaxed);
+    LAST_USED.store(0, Ordering::Relaxed);
+    Ok(img)
+}
+
+fn note_wgc_fail(now: u64, reason: &str) {
+    let streak = WGC_STREAK.fetch_add(1, Ordering::Relaxed) + 1;
+    WGC_FAIL.fetch_add(1, Ordering::Relaxed);
+    // 前几次只冷却 1.5s（可能只是一帧没跟上），连续 5 次起改成 1 分钟一次
+    let cool = if streak >= 5 { 60_000 } else { 1_500 * streak.min(4) };
+    WGC_COOLDOWN_UNTIL.store(now + cool, Ordering::Relaxed);
+    if streak == 1 || streak == 5 {
+        log::warn!(
+            "WGC 抓屏失败（连续 {} 次）：{}；这 {}ms 内改用 GDI 顶{}",
+            streak,
+            reason,
+            cool,
+            if streak >= 5 { "，之后每分钟重试一次" } else { "" }
+        );
+    } else {
+        log::debug!("WGC 抓屏失败（连续 {} 次）：{}", streak, reason);
     }
 }
 
@@ -531,9 +657,24 @@ mod tests {
         assert_eq!(Backend::parse("AUTO"), Backend::Auto);
         assert_eq!(Backend::parse(" gdi "), Backend::Gdi);
         assert_eq!(Backend::parse("wgc"), Backend::Wgc);
-        // 老配置文件里没有这个字段 / 写了没见过的值，都退回自动
-        assert_eq!(Backend::parse(""), Backend::Auto);
-        assert_eq!(Backend::parse("dxgi"), Backend::Auto);
+        // 默认走 WGC：老配置文件里没有这个字段 / 写了没见过的值，都落到 WGC
+        assert_eq!(Backend::parse(""), Backend::Wgc);
+        assert_eq!(Backend::parse("dxgi"), Backend::Wgc);
         assert_eq!(Backend::Gdi.as_str(), "gdi");
+        assert_eq!(Backend::parse("WGC").as_str(), "wgc");
+    }
+
+    #[test]
+    fn dead_frame_is_stricter_than_blank() {
+        // 纯黑：两条判据都算
+        let black = img(120, 80, |_, _| [0, 0, 0]);
+        assert!(looks_dead(&black));
+        assert!(looks_blank(&black));
+        // 偏暗但有内容：GDI 的 looks_blank 可能判黑，但 WGC 的健康检查不能判死
+        let dark = img(120, 80, |x, _| {
+            let l = if x % 7 == 0 { 90 } else { 12 };
+            [l, l, l]
+        });
+        assert!(!looks_dead(&dark));
     }
 }

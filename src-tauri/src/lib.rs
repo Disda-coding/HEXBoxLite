@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod capture;
+pub mod capture_probe;
 pub mod aliases;
 pub mod catalog;
 pub mod config;
