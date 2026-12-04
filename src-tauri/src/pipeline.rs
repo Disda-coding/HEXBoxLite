@@ -47,9 +47,6 @@ pub struct Engine {
     pub weak_count: u8,
     /// 连续几轮没看到下方「隐藏海克斯」框；与三卡消失一起作为选完的视觉证据
     pub hide_hint_misses: u8,
-    /// 「隐藏海克斯」提示框的最近一次探测结果与时间（战斗画面里限流，避免每帧都 OCR）
-    pub last_hint_seen: bool,
-    pub last_hint_check: Option<Instant>,
     /// 左上角出装窗：上一次的几何与内容签名、上次同步时间
     pub gear_geom: Option<(i32, i32, u32, u32)>,
     /// 出装窗高度（CSS px）：由页面实测内容上报，字体/DPI 不同也不会切字
@@ -99,8 +96,6 @@ impl Default for Engine {
             items_pending: None,
             weak_count: 0,
             hide_hint_misses: 0,
-            last_hint_seen: false,
-            last_hint_check: None,
             gear_geom: None,
             gear_h_css: GEAR_H_CSS,
             gear_sig: None,
@@ -159,9 +154,8 @@ pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
         .visible(false)
         .shadow(false)
         .build()?;
-    // 原来 true 是「纯展示、鼠标穿透」；要按住拖动就必须能收到鼠标事件。
-    // 这块只有 237×132 且在右上角 FPS 行下面，不覆盖需要点选的区域。
-    win.set_ignore_cursor_events(false)?;
+    // 只看不点：鼠标穿透，不会挡住游戏里的点击
+    win.set_ignore_cursor_events(true)?;
     Ok(())
 }
 
@@ -187,30 +181,9 @@ fn hide_gear(app: &tauri::AppHandle) {
     }
 }
 
-/// 读当前固定位置（用户拖过之后 gear_pinned=true）
-fn gear_pin(state: &tauri::State<'_, Shared>) -> (bool, i32, i32) {
-    let s = state.settings.lock().unwrap();
-    (s.gear_pinned, s.gear_pos_x, s.gear_pos_y)
-}
-
-/// 用户把出装窗挪走后，把落点记成「固定位置」并落盘。
-fn pin_gear_at(state: &tauri::State<'_, Shared>, x: i32, y: i32) {
-    {
-        let mut e = state.engine.lock().unwrap();
-        let (sw, sh) = e.gear_geom.map(|g| (g.2, g.3)).unwrap_or((0, 0));
-        e.gear_geom = Some((x, y, sw, sh));
-    }
-    let mut s = state.settings.lock().unwrap();
-    s.gear_pinned = true;
-    s.gear_pos_x = x;
-    s.gear_pos_y = y;
-    let _ = s.save();
-}
-
-/// 定位出装窗。
-/// - 用户拖过（gear_pinned）后只认最后一次的绝对落点，窗口可见时**绝不** set_position：
-///   拖动过程中任何一次自动贴位都会打断系统移动循环，手感就是一顿一顿的。
-/// - 没拖过时仍贴游戏右上角，并在发现窗口位置被改动时立刻转为「固定」。
+/// 定位出装窗：位置固定，不再接受拖动。
+/// 用户上次拖到的坐标（gear_pinned / gear_pos_x / gear_pos_y）优先；没有就贴游戏右上角默认位。
+/// 窗口恢复鼠标穿透，不会挡住游戏里的点击。
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
@@ -226,63 +199,38 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
     };
     let h = (h_css * dpr).round() as u32;
     let state = app.state::<Shared>();
-    let (pinned, px, py) = gear_pin(&state);
-    let visible = win.is_visible().unwrap_or(false);
-
-    if pinned {
-        if visible {
-            // 只同步「又被拖到哪」：位置一变就记下来，绝不 set_position
-            if let Ok(p) = win.outer_position() {
-                if (p.x - px).abs() > 1 || (p.y - py).abs() > 1 {
-                    pin_gear_at(&state, p.x, p.y);
-                }
-            }
-            return Ok(());
-        }
-        // 从隐藏变可见：按记住的绝对坐标放一次，之后完全交给用户
-        win.set_size(tauri::PhysicalSize::new(w, h))?;
-        win.set_position(tauri::PhysicalPosition::new(px, py))?;
-        win.set_always_on_top(true)?;
-        win.set_ignore_cursor_events(false)?;
-        win.show()?;
-        state.engine.lock().unwrap().gear_geom = Some((px, py, w, h));
-        return Ok(());
-    }
-
-    // 未固定：先看窗口是不是已经被拖走了（拖走就永久固定，不再自动贴位）
-    if visible {
-        if let Ok(p) = win.outer_position() {
-            let last = state.engine.lock().unwrap().gear_geom;
-            if let Some(g) = last {
-                if (p.x - g.0).abs() > 1 || (p.y - g.1).abs() > 1 {
-                    pin_gear_at(&state, p.x, p.y);
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    // 自动贴右侧；旧版本留下的 offset 仍生效，升级后先落在上次的位置附近
-    let (off_x, off_y) = {
+    let (pinned, px, py, off_x, off_y) = {
         let st = state.settings.lock().unwrap();
-        (st.gear_offset_x, st.gear_offset_y)
+        (
+            st.gear_pinned,
+            st.gear_pos_x,
+            st.gear_pos_y,
+            st.gear_offset_x,
+            st.gear_offset_y,
+        )
     };
-    let x = ox + game_w - w as i32 - (6.0 * s).round() as i32 + off_x;
-    // 贴着游戏右上角 FPS / 延迟那一行的下面
-    let y = oy + (60.0 * s).round() as i32 + off_y;
+    // 位置定死：记住的绝对坐标 > 默认右上角（旧 offset 只作兼容）
+    let (x, y) = if pinned {
+        (px, py)
+    } else {
+        (
+            ox + game_w - w as i32 - (6.0 * s).round() as i32 + off_x,
+            oy + (60.0 * s).round() as i32 + off_y,
+        )
+    };
     let geom = (x, y, w, h);
     {
         let e = state.engine.lock().unwrap();
-        if e.gear_geom == Some(geom) && visible {
+        if e.gear_geom == Some(geom) && win.is_visible().unwrap_or(false) {
             return Ok(());
         }
     }
     win.set_size(tauri::PhysicalSize::new(w, h))?;
     win.set_position(tauri::PhysicalPosition::new(x, y))?;
     win.set_always_on_top(true)?;
-    // 常驻可拖：必须能收到鼠标事件（原为 true 的纯展示穿透）
-    win.set_ignore_cursor_events(false)?;
-    if !visible {
+    // 只看不点：恢复鼠标穿透，避免挡住游戏里的点击
+    win.set_ignore_cursor_events(true)?;
+    if !win.is_visible().unwrap_or(false) {
         win.show()?;
     }
     state.engine.lock().unwrap().gear_geom = Some(geom);
@@ -659,26 +607,6 @@ fn hide_hint_visible(state: &Shared) -> bool {
     (t.contains("隐藏") && t.contains("海克斯")) || t.contains("隐藏海克斯")
 }
 
-/// 「隐藏海克斯」提示框的探测结果，带 0.9s 限流。
-///
-/// 战斗画面里检测器每帧都吐 0 个卡位，如果直接调 [`hide_hint_visible`]，
-/// 就要每 250ms 对一块 1600×300 的图做一次 OCR —— 比正常识别还贵。
-/// 这里把结果缓存 0.9s：选卡动画期间最多少认几帧，战斗期间只花 1 次/秒。
-fn offer_hint_gate(state: &Shared) -> bool {
-    {
-        let mut e = state.engine.lock().unwrap();
-        if let Some(t) = e.last_hint_check {
-            if t.elapsed() < Duration::from_millis(900) {
-                return e.last_hint_seen;
-            }
-        }
-        e.last_hint_check = Some(Instant::now());
-    }
-    let seen = hide_hint_visible(state);
-    state.engine.lock().unwrap().last_hint_seen = seen;
-    seen
-}
-
 /// 选人浮层已在后台轮询 LCU；借它的结果判断当前是否真的在大乱斗对局里。
 fn in_aram_game() -> bool {
     let p = crate::picker::snapshot();
@@ -744,13 +672,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
     }
     // 检测器漏检兜底：刷新海克斯时的重抽动画常让 ONNX 只吐 0~2 个点。
-    // 三张卡在客户端里永远横向三等分，按等分中心裁比写死 1080p 坐标稳。
-    //
-    // 闸门是「底部能看到『隐藏海克斯』提示」而不是「在大乱斗对局里」：
-    // 以前只判 in_aram_game()，于是整局战斗画面每 250ms 都被三等分裁三块去 OCR
-    // （日志里成片「条戮时同到了 / 彈球 / 木动如」），面板看着一直在识别，
-    // 实际永远 0 确认、浮层永远不弹 —— 正是「面板在动、游戏里没窗口」的来源。
-    if crops.is_empty() && !custom && in_aram_game() && offer_hint_gate(state) {
+    // 三张卡在客户端里永远横向三等分，按等分中心裁比写死 1080p 坐标稳；
+    // 只在确认处于大乱斗对局时启用，避免大厅/战斗画面误判。
+    if crops.is_empty() && !custom && in_aram_game() {
         if let Some((rx, ry, rw, rh)) = capture::game_client_rect() {
             let fw = (((rw as f32 / 3.0) * 0.82).round().max(260.0).min(560.0) as i32).min(rw);
             let fh = (((rh as f32) * 0.062).round().max(52.0).min(86.0) as i32).min(rh);
@@ -1695,17 +1619,7 @@ pub fn debug_capture(app: &tauri::AppHandle) -> Result<serde_json::Value> {
         let _ = save_gray_png(&pp.gray_preview, pp.width, pp.height, &dir.join(format!("debug_pre_{}.png", i)));
         let res = engine.recognize(&pp)?;
         let m = cat.as_ref().and_then(|c| match_augment(res.text.trim(), res.confidence, c, s.match_cutoff));
-        raws.push(serde_json::json!({
-            "slot": i,
-            "origin": origin,
-            "text": res.text,
-            "conf": res.confidence,
-            "match": m.as_ref().map(|m| m.score),
-            "ms": res.elapsed_ms,
-            "inverted": pp.inverted,
-            "mean": pp.mean,
-            "matched": m.map(|m| cat.as_ref().unwrap().augments[m.augment_index].name.clone())
-        }));
+        raws.push(serde_json::json!({"slot": i, "origin": origin, "text": res.text, "conf": res.confidence, "ms": res.elapsed_ms, "inverted": pp.inverted, "mean": pp.mean, "matched": m.map(|m| cat.as_ref().unwrap().augments[m.augment_index].name.clone())}));
         files.push(p);
     }
     let _ = state;
@@ -1800,12 +1714,12 @@ mod tests {
         assert!(pick_offer_row(&row(&[200.0, 960.0, 1160.0]), 1920.0).is_none());
     }
 
-    /// 出装窗一旦被拖过就固定：位置就是落点，不再随「右上角基准」重算
+    /// 位置固定：记住的绝对坐标优先，不再随「右上角基准」重算
     #[test]
-    fn gear_pin_keeps_last_drag_position() {
+    fn gear_fixed_position_prefers_pinned() {
         let mut s = Settings::default();
         assert!(!s.gear_pinned);
-        // 用户从默认位拖到 (1620,240)：pin 之后只认这个绝对坐标
+        // 上次拖到的落点 (1620,240) 作为固定坐标
         s.gear_pinned = true;
         s.gear_pos_x = 1620;
         s.gear_pos_y = 240;
