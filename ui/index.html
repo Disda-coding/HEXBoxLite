@@ -934,6 +934,18 @@ select.inp{background-image:none;padding-right:9px;}
 .cov-row:nth-child(2) i b{background:var(--mustard);}
 .cov-row em{font-family:inherit;font-size:10px;color:var(--ink-3);}
 
+/* 两个统计源各自的更新状态 */
+.src-stat{margin-top:12px;display:grid;gap:5px;}
+.src-row{display:flex;align-items:baseline;gap:8px;font-size:10.5px;color:var(--ink-3);}
+.src-row > b{min-width:54px;font-weight:600;letter-spacing:.04em;color:var(--ink-2);}
+.src-row > em{font-style:normal;font-family:"Cascadia Mono",Consolas,monospace;font-size:10px;color:var(--ink-2);}
+.src-row > span{font-family:"Cascadia Mono",Consolas,monospace;font-size:10px;color:var(--ink-3);}
+.src-row .dot{width:6px;height:6px;border-radius:50%;background:var(--pine);flex:none;align-self:center;margin-right:0;}
+.src-row.stale .dot{background:var(--rust);}
+.src-row.stale > em,.src-row.stale > span{color:var(--rust);}
+.src-row.busy .dot{background:var(--mustard);animation:srcpulse 1s ease-in-out infinite;}
+@keyframes srcpulse{50%{opacity:.25;}}
+
 /* ---- 搜索 ---- */
 .search-wrap{
   border:1px solid var(--line);border-radius:8px;background:#fff;
@@ -1404,6 +1416,11 @@ table.roster td.nm{gap:9px;}
             <b>版本</b>
             <em id="catTime2">还没更新</em>
           </div>
+        </div>
+
+        <div class="src-stat" id="srcStat">
+          <div class="src-row" id="srcResg"><i class="dot"></i><b>ResG</b><em>—</em><span>未更新</span></div>
+          <div class="src-row" id="srcHexdata"><i class="dot"></i><b>Hexdata</b><em>—</em><span>未更新</span></div>
         </div>
 
         <button class="btn solid" id="btnRefresh2" style="margin-top:16px">

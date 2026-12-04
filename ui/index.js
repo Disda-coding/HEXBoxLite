@@ -312,6 +312,25 @@
     $('catTime').textContent = when;
     $('catTime2').textContent = when;
 
+    /* 两个统计源各自的更新状态：catalog 里带 sources[]，老数据回退到单源字段 */
+    const srcs = (c && c.sources) ? c.sources : [
+      { key: 'resg', name: 'ResG', version: c ? c.resg_version : '', updated_at: c ? c.generated_at : '', ok: !!(c && c.resg_version) },
+      { key: 'hexdata', name: 'Hexdata', version: c ? c.hexdata_build : '', updated_at: c ? c.generated_at : '', ok: !!(c && c.hexdata_build) },
+    ];
+    for (const s of srcs) {
+      const row = $('src' + (s.key === 'resg' ? 'Resg' : 'Hexdata'));
+      if (!row) continue;
+      const em = row.querySelector('em');
+      const span = row.querySelector('span');
+      em.textContent = s.version || '—';
+      span.textContent = (state.building ? '更新中…' : (s.ok ? '更新于 ' + fmtTime(s.updated_at) : '未更新'));
+      row.classList.toggle('stale', !state.building && !s.ok);
+      row.classList.toggle('busy', !!state.building);
+      row.title = s.ok
+        ? `${s.name} · ${s.version || '—'}\n上次更新 ${s.updated_at || '—'}`
+        : `${s.name} 没拉到，当前用的是旧数据或仅另一源`;
+    }
+
     const nAug = c ? c.augments : 0;
     const nChamp = c ? c.champions : 0;
     const nHex = c ? c.hex_scored : 0;

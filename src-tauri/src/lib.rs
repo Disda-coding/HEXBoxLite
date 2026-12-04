@@ -338,10 +338,33 @@ fn get_state(state: tauri::State<'_, Shared>) -> serde_json::Value {
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "settings": s,
-        "catalog": cat.as_ref().map(|c| serde_json::json!({
-            "patch": c.meta.patch, "generated_at": c.meta.generated_at, "augments": c.augments.len(), "champions": c.champions.len(),
-            "hex_scored": c.augments.iter().filter(|a| a.hex_score.is_some()).count()
-        })),
+        "catalog": cat.as_ref().map(|c| {
+            // 两个统计源各自的更新状态：ResG 给版本，Hexdata 给 build id。
+            // hexdata_build 为空表示上次构建时该源抓取失败（只剩 ResG 数据）。
+            let sources = serde_json::json!([
+                {
+                    "key": "resg",
+                    "name": "ResG",
+                    "version": c.meta.resg_version,
+                    "updated_at": c.meta.generated_at,
+                    "ok": !c.meta.resg_version.is_empty(),
+                },
+                {
+                    "key": "hexdata",
+                    "name": "Hexdata",
+                    "version": c.meta.hexdata_build,
+                    "updated_at": c.meta.generated_at,
+                    "ok": !c.meta.hexdata_build.is_empty(),
+                }
+            ]);
+            serde_json::json!({
+                "patch": c.meta.patch, "generated_at": c.meta.generated_at, "augments": c.augments.len(), "champions": c.champions.len(),
+                "hex_scored": c.augments.iter().filter(|a| a.hex_score.is_some()).count(),
+                "resg_version": c.meta.resg_version,
+                "hexdata_build": c.meta.hexdata_build,
+                "sources": sources,
+            })
+        }),
         "heroes": heroes,
         "rects": s.augment_rects(),
         "engine": {
