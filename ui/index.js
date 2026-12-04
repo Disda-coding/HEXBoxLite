@@ -309,7 +309,8 @@
     $('champCount').textContent = c ? c.champions : 0;
     $('hexCount').textContent = c ? c.hex_scored : 0;
     const when = c ? fmtTime(c.generated_at) : '还没数据';
-    $('catTime').textContent = when;
+    const catTime = $('catTime');
+    if (catTime) catTime.textContent = when; // 顶栏改成按源显示的徽章后，这个节点可能不存在
     $('catTime2').textContent = when;
 
     /* 两个统计源各自的更新状态：catalog 里带 sources[]，老数据回退到单源字段 */
@@ -340,11 +341,13 @@
       // 顶栏徽章：两个源的版本号常驻首屏，有新版时变红，检查中变淡
       const badge = $(s.key === 'resg' ? 'headResg' : 'headHexdata');
       if (badge) {
-        const b = badge.querySelector('b');
-        if (b) b.textContent = s.version || '—';
+        const ver = badge.querySelector('.ver');
+        if (ver) ver.textContent = s.version || '—';
+        const time = badge.querySelector('.time');
+        if (time) time.textContent = '更新 ' + (s.updated_at ? fmtTime(s.updated_at) : '—');
         badge.classList.toggle('stale', !updating && (!s.ok || behind));
         badge.classList.toggle('busy', !!updating);
-        badge.title = `${s.name} 本地 ${s.version || '—'}\n远端 ${remote || '未知'}\n上次更新 ${s.updated_at || '—'}`;
+        badge.title = `${s.name} 本地 ${s.version || '—'}\n远端 ${remote || '未知'}\n数据更新 ${s.updated_at || '—'}`;
       }
     }
 

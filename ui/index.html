@@ -804,16 +804,22 @@ body{background:var(--paper);background-image:none;}
 .head-meta b{color:var(--ink-2);font-weight:600;}
 /* 顶栏两源版本徽章：常驻首屏，有新版变红、检查中变淡 */
 .head-meta .src-badge{
-  display:inline-flex;align-items:center;gap:5px;
-  padding:1px 8px;border:1px solid rgba(23,19,14,.3);
-  background:rgba(255,255,255,.42);
-  font-size:10.5px;letter-spacing:.04em;
-  box-shadow:1px 1px 0 rgba(23,19,14,.16);
+  display:inline-flex;align-items:baseline;gap:7px;
+  padding:3px 10px 3px 8px;
+  border:1px solid rgba(23,19,14,.34);
+  border-left:3px solid var(--mustard);
+  background:rgba(255,255,255,.52);
+  font-size:11px;letter-spacing:.03em;
+  box-shadow:2px 2px 0 rgba(23,19,14,.14);
 }
+/* Hexdata 用松绿区分，两个来源一眼能分开 */
+#headHexdata{border-left-color:var(--pine);}
 .head-meta .src-badge::before{content:none;}
-.head-meta .src-badge b{font-family:"Bahnschrift",monospace;font-weight:700;color:var(--ink);}
-.head-meta .src-badge.stale{border-color:var(--rust);background:rgba(180,56,26,.14);}
-.head-meta .src-badge.stale b{color:var(--rust);}
+.head-meta .src-badge b{font-size:11px;font-weight:700;color:var(--ink-2);letter-spacing:.06em;}
+.head-meta .src-badge .ver{font-family:"Bahnschrift",monospace;font-style:normal;font-size:13px;font-weight:800;color:var(--ink);letter-spacing:0;}
+.head-meta .src-badge .time{font-style:normal;font-size:10px;color:var(--ink-3);white-space:nowrap;}
+.head-meta .src-badge.stale{border-color:var(--rust);background:rgba(180,56,26,.12);}
+.head-meta .src-badge.stale .ver,.head-meta .src-badge.stale .time{color:var(--rust);}
 .head-meta .src-badge.busy{opacity:.6;}
 
 /* 报头右侧：当前英雄的启动图（拿不到图就整块隐藏） */
@@ -1279,9 +1285,12 @@ table.roster td.nm{gap:9px;}
       </div>
       <div class="head-meta">
         <span>PATCH <b id="headPatch">--.--</b></span>
-        <span>更新 <b id="catTime">未更新</b></span>
-        <span class="src-badge" id="headResg" title="ResG 数据版本">ResG <b>—</b></span>
-        <span class="src-badge" id="headHexdata" title="Hexdata 数据版本">Hexdata <b>—</b></span>
+        <span class="src-badge" id="headResg" title="ResG 数据版本">
+          <b>ResG</b><i class="ver">—</i><i class="time">更新 —</i>
+        </span>
+        <span class="src-badge" id="headHexdata" title="Hexdata 数据版本">
+          <b>Hexdata</b><i class="ver">—</i><i class="time">更新 —</i>
+        </span>
       </div>
     </header>
 
