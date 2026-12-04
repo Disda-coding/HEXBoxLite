@@ -148,10 +148,11 @@
       `<i>${rec.elapsed_ms ? rec.elapsed_ms.toFixed(0) + 'ms' : ''}</i>`;
 
     row.innerHTML = cands.map((c) => ticket(c, rec.hero_name)).join('');
-    // 三卡按检测器给出的真实中心定位（三卡不总是等距，flex space-between 会让中间那张偏）
-    if (rec.layout && rec.layout.length === 3) {
+    // 按检测器给出的真实中心定位（3 张、4 张都不等距，flex space-between 会让中间那张偏）
+    if (rec.layout && rec.layout.length >= 2) {
       const cards = Array.from(row.children);
       cards.forEach((el, i) => {
+        if (i >= rec.layout.length) return;
         el.style.position = 'absolute';
         el.style.left = (rec.layout[i] * 100).toFixed(3) + '%';
         el.style.transform = 'translateX(-50%)';
@@ -160,7 +161,8 @@
       });
       row.style.position = 'relative';
       row.style.display = 'block';
-      row.style.height = '118px';
+      // 卡片高度 152px：原来写 118px 会把 ResG 那一行裁掉半截
+      row.style.height = '152px';
     } else {
       row.style.display = 'flex';
       row.style.height = '';

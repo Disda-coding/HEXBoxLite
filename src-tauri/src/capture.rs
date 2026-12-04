@@ -74,6 +74,39 @@ pub fn client_window() -> Option<HWND> {
     }
 }
 
+/// 客户端窗口是否在前台（选人界面 OCR 用；判定逻辑同 [`game_active`]）
+pub fn client_active() -> bool {
+    unsafe {
+        let Some(w) = client_window() else {
+            return false;
+        };
+        if IsIconic(w).as_bool() {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        GetAncestor(fg, GA_ROOT) == w
+    }
+}
+
+/// 客户端 UI 固定按 1280×720 设计、等比缩放居中显示（窗口非 16:9 时左右或上下留黑）。
+/// 返回 UI 左上角的屏幕坐标与缩放比，选人界面的英雄名坐标都以这个 1280×720 为基准。
+pub fn client_ui_frame() -> Option<(f64, f64, f64)> {
+    let (x, y, w, h) = client_rect()?;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let s = (w as f64 / 1280.0).min(h as f64 / 720.0);
+    if s < 0.4 {
+        return None;
+    }
+    let ox = x as f64 + (w as f64 - 1280.0 * s) / 2.0;
+    let oy = y as f64 + (h as f64 - 720.0 * s) / 2.0;
+    Some((ox, oy, s))
+}
+
 fn rect_of(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     unsafe {
         if IsIconic(hwnd).as_bool() {

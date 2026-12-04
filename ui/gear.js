@@ -102,6 +102,57 @@
   logGeom('load');
   window.addEventListener('resize', () => logGeom('resize'));
 
+  /* ---- 常驻拖动 ------------------------------------------------------
+     窗口创建时关掉了鼠标穿透，整块面板按住即可拖。优先用 Tauri 原生
+     startDragging()（进入系统移动循环，鼠标拖出 237×132 的小窗也不会丢事件）；
+     Rust 侧 show_gear_at 每轮读 outer_position 检测漂移，把位置记进
+     settings.gear_offset_x/y 并叠加到自动贴位基准上。 */
+  function gearWindow() {
+    try {
+      return T && T.webviewWindow && T.webviewWindow.getCurrentWebviewWindow
+        ? T.webviewWindow.getCurrentWebviewWindow() : null;
+    } catch (_) { return null; }
+  }
+  function endDrag() { document.body.classList.remove('dragging'); }
+  // 没有 startDragging 的运行时（浏览器预览）兜底：自己按位移 setPosition
+  function manualDrag(ev, win) {
+    if (!win || !win.setPosition || !win.outerPosition) return;
+    Promise.resolve(win.outerPosition()).then((p) => {
+      const sx = ev.screenX, sy = ev.screenY, ox = p.x, oy = p.y;
+      const Pos = (T && T.dpi && T.dpi.PhysicalPosition) || null;
+      const move = (e) => {
+        const x = ox + (e.screenX - sx), y = oy + (e.screenY - sy);
+        win.setPosition(Pos ? new Pos(x, y) : { type: 'Physical', x, y });
+      };
+      const up = () => { window.removeEventListener('pointermove', move); endDrag(); };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up, { once: true });
+    }).catch(endDrag);
+  }
+  async function beginDrag(ev) {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    document.body.classList.add('dragging');
+    const win = gearWindow();
+    if (win && typeof win.startDragging === 'function') {
+      try {
+        await win.startDragging();
+        endDrag();
+        return;
+      } catch (e) {
+        try { T.core.invoke('ui_debug', { msg: 'gear startDragging 失败: ' + e }); } catch (_) {}
+      }
+    }
+    endDrag();
+    manualDrag(ev, win);
+  }
+  document.addEventListener('mousedown', beginDrag);
+  document.addEventListener('pointerup', endDrag);
+  window.addEventListener('blur', endDrag);
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  setTimeout(() => endDrag(), 1200); // 原生移动循环里收不到 pointerup 时的光标兜底
+  try { T && T.core && T.core.invoke('ui_debug', { msg: 'gear 拖动已就绪' }); } catch (_) {}
+
   if (T && T.event && T.event.listen) {
     T.event.listen('gear-update', (ev) => {
       const p = typeof ev.payload === 'string' ? JSON.parse(ev.payload) : ev.payload;

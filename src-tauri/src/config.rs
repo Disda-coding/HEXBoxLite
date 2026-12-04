@@ -29,6 +29,9 @@ pub struct Settings {
     pub overlay_offset_y: i32,
     /// 叠加层缩放
     pub overlay_scale: f64,
+    /// 出装窗被用户拖走后记住的位置偏移（物理像素，相对自动贴位基准）
+    pub gear_offset_x: i32,
+    pub gear_offset_y: i32,
     /// 调试：保存裁剪图到目录
     pub debug_dir: Option<PathBuf>,
     /// 用卡牌检测器自动定位三张卡（本机有 own-card-detector.onnx 时生效），关闭则用固定坐标
@@ -66,6 +69,8 @@ impl Default for Settings {
             manual_hero_id: None,
             overlay_offset_y: 24,
             overlay_scale: 1.0,
+            gear_offset_x: 0,
+            gear_offset_y: 0,
             debug_dir: None,
             use_detector: true,
             capture_backend: "auto".into(),

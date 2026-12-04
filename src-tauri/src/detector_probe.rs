@@ -66,7 +66,19 @@ pub fn run_ocr(args: &[String]) -> Result<()> {
 
     let fw = 400i32;
     let fh = 72i32;
-    for (i, (cx, cy, _)) in cs.iter().enumerate() {
+    // 跟正式流程同一套挑卡逻辑，避免「探测看着对、实机少一张」
+    let row = crate::pipeline::cluster_offer_row(
+        &cs.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+        h as f32,
+    );
+    let picked = crate::pipeline::pick_offer_row(&row, w as f32).unwrap_or_else(|| row.clone());
+    println!(
+        "同一行 {} 个点，按等距挑出 {} 张：{:?}",
+        row.len(),
+        picked.len(),
+        picked.iter().map(|p| p.0 as i32).collect::<Vec<_>>()
+    );
+    for (i, (cx, cy)) in picked.iter().enumerate() {
         let x = (*cx as i32 - fw / 2).max(0);
         let y = (*cy as i32 - fh / 2).max(0);
         let rgb = crate::pipeline::grab_rect_of(&full, x, y, fw as u32, fh as u32)?;

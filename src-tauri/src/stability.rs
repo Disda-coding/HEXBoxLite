@@ -120,7 +120,7 @@ impl ConfirmOutcome {
         self.confirmed >= 2 && self.payload_confidence >= cfg.min_confidence
     }
 
-    /// 状态栏一行字，例如 `识别中 1/3 · 最强 78%`
+    /// 状态栏一行字，例如 `识别中 1/3 · 最强 78%`（分母是本次实际裁到的卡数，3 或 4）
     pub fn summary(&self) -> String {
         let best = self
             .pending
@@ -128,7 +128,12 @@ impl ConfirmOutcome {
             .flatten()
             .map(|p| p.confidence)
             .fold(0.0f64, f64::max);
-        format!("{}/3 · 置信 {:.0}%", self.confirmed, self.payload_confidence.max(best) * 100.0)
+        format!(
+            "{}/{} · 置信 {:.0}%",
+            self.confirmed,
+            self.slots.len().max(1),
+            self.payload_confidence.max(best) * 100.0
+        )
     }
 }
 

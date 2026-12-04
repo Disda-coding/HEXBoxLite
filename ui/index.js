@@ -1293,6 +1293,12 @@
     refreshState();
   };
 
+  $('btnGearReset').onclick = async () => {
+    await T.core.invoke('update_settings', { patch: { gear_offset_x: 0, gear_offset_y: 0 } });
+    $('debugOut').textContent = '出装窗位置已复位';
+    refreshState();
+  };
+
   $('btnApplyOffset').onclick = async () => {
     const dx = Number($('inDx').value || 0);
     const dy = Number($('inDy').value || 0);

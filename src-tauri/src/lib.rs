@@ -451,6 +451,13 @@ fn update_settings(state: tauri::State<'_, Shared>, patch: serde_json::Value) ->
         if let Some(v) = patch.get("overlay_scale").and_then(|v| v.as_f64()) {
             s.overlay_scale = v;
         }
+        // 出装窗位置复位：把拖动记下来的偏移清掉，下一轮巡检自然贴回右上角
+        if let Some(v) = patch.get("gear_offset_x").and_then(|v| v.as_i64()) {
+            s.gear_offset_x = v as i32;
+        }
+        if let Some(v) = patch.get("gear_offset_y").and_then(|v| v.as_i64()) {
+            s.gear_offset_y = v as i32;
+        }
         if let Some(v) = patch.get("custom_rects") {
             if v.is_null() {
                 s.custom_rects = None;

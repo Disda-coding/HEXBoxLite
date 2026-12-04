@@ -52,9 +52,10 @@ pub struct Recommendation {
     pub candidates: Vec<CandidateView>,
     /// 当前英雄两平台推荐装备（各取前 3）
     pub items: Vec<ItemView>,
-    /// 三张卡在叠加层窗口里的归一化中心位置（0~1），用于精确对齐游戏里的卡
+    /// 每张卡在叠加层窗口里的归一化中心位置（0~1），用于精确对齐游戏里的卡。
+    /// 海克斯大乱斗第 4 轮起会一次给 4 张，所以长度不固定（3 或 4）。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub layout: Option<[f64; 3]>,
+    pub layout: Option<Vec<f64>>,
     pub patch: String,
     pub elapsed_ms: f64,
     pub generated_at: String,

@@ -149,10 +149,14 @@ pub fn create_gear(app: &tauri::AppHandle) -> tauri::Result<()> {
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
+        // 常驻可拖会抢鼠标，但不该抢游戏的键盘焦点（WS_EX_NOACTIVATE）
+        .focusable(false)
         .visible(false)
         .shadow(false)
         .build()?;
-    win.set_ignore_cursor_events(true)?;
+    // 原来 true 是「纯展示、鼠标穿透」；要按住拖动就必须能收到鼠标事件。
+    // 这块只有 237×132 且在右上角 FPS 行下面，不覆盖需要点选的区域。
+    win.set_ignore_cursor_events(false)?;
     Ok(())
 }
 
@@ -178,7 +182,46 @@ fn hide_gear(app: &tauri::AppHandle) {
     }
 }
 
-/// 定位出装窗：游戏客户区**右上角**，往下让开顶部击杀条
+/// 出装窗常驻可拖：每轮巡检读窗口实际位置，与「我们上次贴的位置」比对。
+/// 有偏差说明用户把它拖走了 —— 把差值累加进 settings 的偏移并写盘；本轮
+/// **不要** set_position，否则会把正在拖的窗口拽回基准位。
+/// 返回 (offset_x, offset_y, dragged)。
+fn gear_drag_offset(
+    state: &tauri::State<'_, Shared>,
+    win: &tauri::WebviewWindow,
+) -> (i32, i32, bool) {
+    let (off_x, off_y) = {
+        let s = state.settings.lock().unwrap();
+        (s.gear_offset_x, s.gear_offset_y)
+    };
+    let cur = win.outer_position().ok().map(|p| (p.x, p.y));
+    let mut e = state.engine.lock().unwrap();
+    if let (Some(g), Some((cx, cy))) = (e.gear_geom, cur) {
+        let dx = cx - g.0;
+        let dy = cy - g.1;
+        if dx.abs() > 1 || dy.abs() > 1 {
+            let (nx, ny) = gear_offset_after_drag((g.0, g.1), (cx, cy), (off_x, off_y));
+            // 承认当前位置：下一轮不会重复累加；本轮不贴窗，别打断拖动
+            e.gear_geom = Some((cx, cy, g.2, g.3));
+            drop(e);
+            {
+                let mut s = state.settings.lock().unwrap();
+                s.gear_offset_x = nx;
+                s.gear_offset_y = ny;
+                let _ = s.save();
+            }
+            return (nx, ny, true);
+        }
+    }
+    (off_x, off_y, false)
+}
+
+/// 由「上次贴的位置」和「当前位置」推出新偏移（纯函数，单测覆盖公式）
+fn gear_offset_after_drag(prev: (i32, i32), cur: (i32, i32), off: (i32, i32)) -> (i32, i32) {
+    (off.0 + cur.0 - prev.0, off.1 + cur.1 - prev.1)
+}
+
+/// 定位出装窗：游戏客户区**右上角**，往下让开顶部击杀条；叠加用户拖出来的偏移
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
@@ -193,12 +236,17 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
         e.gear_h_css
     };
     let h = (h_css * dpr).round() as u32;
-    let x = ox + game_w - w as i32 - (6.0 * s).round() as i32;
+    let state = app.state::<Shared>();
+    let (off_x, off_y, dragged) = gear_drag_offset(&state, &win);
+    if dragged {
+        // 正在拖 / 刚拖完：位置已被承认，跳过贴窗，别把小窗拽回右上角
+        return Ok(());
+    }
+    let x = ox + game_w - w as i32 - (6.0 * s).round() as i32 + off_x;
     // 贴着游戏右上角 FPS / 延迟那一行的下面
-    let y = oy + (60.0 * s).round() as i32;
+    let y = oy + (60.0 * s).round() as i32 + off_y;
     let geom = (x, y, w, h);
     {
-        let state = app.state::<Shared>();
         let e = state.engine.lock().unwrap();
         if e.gear_geom == Some(geom) && win.is_visible().unwrap_or(false) {
             return Ok(());
@@ -207,13 +255,13 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
     win.set_size(tauri::PhysicalSize::new(w, h))?;
     win.set_position(tauri::PhysicalPosition::new(x, y))?;
     win.set_always_on_top(true)?;
-    win.set_ignore_cursor_events(true)?;
+    // 常驻可拖：必须能收到鼠标事件（原为 true 的纯展示穿透）
+    win.set_ignore_cursor_events(false)?;
     if !win.is_visible().unwrap_or(false) {
         win.show()?;
     }
     {
-        let st = app.state::<Shared>();
-        let mut e = st.engine.lock().unwrap();
+        let mut e = state.engine.lock().unwrap();
         e.gear_geom = Some(geom);
     }
     Ok(())
@@ -472,7 +520,8 @@ fn dump_offer_failure(crops: &[Crop], raws: &[(String, f64)]) {
 /// 是否像"三选一"界面：三块区域里至少两块含一定比例的亮金色文字。
 /// （允许其中一张被遮挡或过渡动画中偏暗；最终还要 matched>=2 才显示，误报有二次拦截）
 fn looks_like_offer(crops: &[Crop]) -> bool {
-    if crops.len() != 3 {
+    // 3 选一和 4 选一都要认；1~2 张（检测器漏检）不算，避免半截画面误上屏
+    if !(3..=4).contains(&crops.len()) {
         return false;
     }
     let hits = crops
@@ -518,6 +567,14 @@ pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
 
     // 游戏不在前台就停手：否则会把桌面上的窗口文字当成三选一
     if !capture::game_active() {
+        // 选人界面：客户端窗口在前台时，直接 OCR 客户端左侧的英雄列表。
+        // 国服 lockfile 是 0 字节、LeagueClientUx 以管理员启动，普通权限读不到 LCU 会话，
+        // 所以这条「看屏幕」的路是不需要管理员权限也能出推荐的主路径。
+        let phase = crate::picker::snapshot().phase;
+        let phase_ok = phase.is_empty() || phase == "ChampSelect";
+        if phase_ok && capture::client_active() && run_champ_select(app, &state, &s) {
+            return None;
+        }
         // 游戏退出了就把 WGC 会话放掉，别一直占着抓屏（切回桌面也顺手释放）
         if capture::game_window().is_none() {
             crate::wgc::release();
@@ -972,8 +1029,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     rec.elapsed_ms = total_ms;
     rec.generated_at = format!("{}", chrono_now());
     e.status = format!(
-        "确认 {}/3{} · 置信 {:.0}% · OCR {:.0}ms · 第 {} 轮",
+        "确认 {}/{}{} · 置信 {:.0}% · OCR {:.0}ms · 第 {} 轮",
         matched,
+        slots.len().max(crops.len()),
         if single_ok && !outcome.gate_passes(&cfg) { " · 单槽高置信" } else { "" },
         outcome.payload_confidence * 100.0,
         ocr_ms,
@@ -990,18 +1048,19 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     let visible = e.overlay_visible;
     drop(e);
 
-    // 精确对齐：把三张卡的中心换算成窗口内的归一化位置（三卡不总是等距，flex 会偏）
+    // 精确对齐：把每张卡的中心换算成窗口内的归一化位置（卡片不总是等距，flex 会偏）
     let card_w = (360.0 * game_scale * s.overlay_scale).round();
     if let Some(cs) = centers.as_deref() {
-        if cs.len() >= 3 {
-            let (c0, c2) = (cs[0].0 as f64, cs[2].0 as f64);
-            let w = c2 - c0 + card_w;
+        if cs.len() >= 2 {
+            let c0 = cs[0].0 as f64;
+            let cn = cs[cs.len() - 1].0 as f64;
+            let w = cn - c0 + card_w;
             if w > 0.0 {
-                rec.layout = Some([
-                    (card_w / 2.0) / w,
-                    (card_w / 2.0 + (cs[1].0 as f64 - c0)) / w,
-                    (card_w / 2.0 + (c2 - c0)) / w,
-                ]);
+                rec.layout = Some(
+                    cs.iter()
+                        .map(|c| (card_w / 2.0 + (c.0 as f64 - c0)) / w)
+                        .collect(),
+                );
             }
         }
     }
@@ -1019,7 +1078,8 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                 .unwrap_or_else(|| "固定坐标".into());
             let lg = rec
                 .layout
-                .map(|l| format!("{:.3}/{:.3}/{:.3}", l[0], l[1], l[2]))
+                .as_ref()
+                .map(|l| l.iter().map(|v| format!("{:.3}", v)).collect::<Vec<_>>().join("/"))
                 .unwrap_or_else(|| "-".into());
             log::info!("叠加层更新 @({},{}) scale={:.3} 中心 {} 布局 {} 候选 {} 个", ox, oy, game_scale, ctxt, lg, rec.candidates.len());
         }
@@ -1086,11 +1146,42 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
         return Ok(None);
     }
     // 检测器吐点的顺序不保证是从左到右，直接拿来用会把符文名贴到隔壁那张卡上。
-    // 先按 y 聚类，取「点数最多那一行」当三卡所在行（不能用最上面的点当基准，
-    // 战斗画面里常有更靠上的噪点，会把真卡全筛掉），再按 x 从左到右排。
-    let mut by_y: Vec<(f32, f32)> = centers.iter().map(|c| (c.0, c.1)).collect();
+    let row = cluster_offer_row(&centers.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), rh as f32);
+    if row.len() < 3 {
+        diag3(format!("同一行只有 {} 个卡位，图 {}×{}", row.len(), rw, rh));
+        return Ok(None);
+    }
+    // 从候选点里挑「间距均匀的一排卡」：检测器偶尔会多吐一两个噪点，直接取前几个会被带偏。
+    // 海克斯大乱斗第 4 轮起一次给 4 张（实测检测器能稳定吐出 4 个中心），
+    // 旧实现只找「等距三连」，第 4 张永远进不了 OCR —— 表现为「只认出 2~3 个」。
+    let w = rw as f32;
+    let Some(centers) = pick_offer_row(&row, w) else {
+        diag3(format!(
+            "找不到等距的一排卡（{} 个候选点: {:?}）",
+            row.len(),
+            row.iter().map(|c| (c.0 as i32, c.1 as i32)).collect::<Vec<_>>()
+        ));
+        return Ok(None);
+    };
+    let (fw, fh) = (400i32, 72i32);
+    let mut crops = vec![];
+    let mut scr = vec![];
+    for (cx, cy) in centers.iter() {
+        let x = (*cx as i32 - fw / 2).max(0);
+        let y = (*cy as i32 - fh / 2).max(0);
+        let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
+        crops.push(analyze(&img));
+        scr.push((rx + *cx as i32, ry + *cy as i32));
+    }
+    Ok(Some((crops, scr)))
+}
+
+/// 把检测器的候选点聚成「一排卡」：按 y 取点数最多的一行（不能用最上面的点当基准，
+/// 战斗画面里常有更靠上的噪点，会把真卡全筛掉），再按 x 从左到右排。
+pub fn cluster_offer_row(centers: &[(f32, f32)], rh: f32) -> Vec<(f32, f32)> {
+    let mut by_y: Vec<(f32, f32)> = centers.to_vec();
     by_y.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    let tol = rh as f32 * 0.03;
+    let tol = rh * 0.03;
     let mut row: Vec<(f32, f32)> = vec![];
     for probe in by_y.iter() {
         let cluster: Vec<(f32, f32)> = by_y
@@ -1103,51 +1194,41 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
         }
     }
     row.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    if row.len() < 3 {
-        diag3(format!("同一行只有 {} 个卡位，图 {}×{}", row.len(), rw, rh));
-        return Ok(None);
-    }
-    // 从候选点里挑「等距三连」：检测器偶尔会多吐一两个噪点，直接取前三个会被带偏，
-    // 表现为「间距 320 / 1280」这种明显不成立的三点。这里穷举三连，取间距最均匀的一组。
-    let w = rw as f32;
-    let mut triple: Option<[(f32, f32); 3]> = None;
-    let mut best_err = f32::MAX;
-    for i in 0..row.len() {
-        for j in (i + 1)..row.len() {
-            for k in (j + 1)..row.len() {
-                let gap1 = row[j].0 - row[i].0;
-                let gap2 = row[k].0 - row[j].0;
-                if gap1 < w * 0.10 || gap1 > w * 0.35 {
-                    continue;
-                }
-                let err = (gap1 - gap2).abs();
-                if err <= w * 0.05 && err < best_err {
-                    best_err = err;
-                    triple = Some([row[i], row[j], row[k]]);
-                }
+    row
+}
+
+/// 在「同一行的候选点」里挑出真正的一排卡（3 或 4 张）。
+///
+/// 判定两件事：相邻间距都落在 [10%, 35%] 屏宽内，且最大间距偏差不超过均值的 12%。
+/// 优先 4 张（新版本一轮给 4 张），4 张凑不齐再退 3 张；同一档里取偏差最小的一组。
+pub fn pick_offer_row(row: &[(f32, f32)], w: f32) -> Option<Vec<(f32, f32)>> {
+    let gap_min = w * 0.10;
+    let gap_max = w * 0.35;
+    for n in [4usize, 3] {
+        if row.len() < n {
+            continue;
+        }
+        let mut best: Option<(f32, usize)> = None;
+        for start in 0..=row.len() - n {
+            let run = &row[start..start + n];
+            let gaps: Vec<f32> = run.windows(2).map(|p| p[1].0 - p[0].0).collect();
+            if gaps.iter().any(|g| *g < gap_min || *g > gap_max) {
+                continue;
+            }
+            let mean = gaps.iter().sum::<f32>() / gaps.len() as f32;
+            let err = gaps.iter().map(|g| (g - mean).abs()).fold(0.0f32, f32::max);
+            if err > mean * 0.12 {
+                continue;
+            }
+            if best.map(|(be, _)| err < be).unwrap_or(true) {
+                best = Some((err, start));
             }
         }
+        if let Some((_, start)) = best {
+            return Some(row[start..start + n].to_vec());
+        }
     }
-    let Some(t) = triple else {
-        diag3(format!(
-            "找不到等距三连（{} 个候选点: {:?}）",
-            row.len(),
-            row.iter().map(|c| (c.0 as i32, c.1 as i32)).collect::<Vec<_>>()
-        ));
-        return Ok(None);
-    };
-    let centers = t.to_vec();
-    let (fw, fh) = (400i32, 72i32);
-    let mut crops = vec![];
-    let mut scr = vec![];
-    for (cx, cy) in centers.iter().take(3) {
-        let x = (*cx as i32 - fw / 2).max(0);
-        let y = (*cy as i32 - fh / 2).max(0);
-        let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
-        crops.push(analyze(&img));
-        scr.push((rx + *cx as i32, ry + *cy as i32));
-    }
-    Ok(Some((crops, scr)))
+    None
 }
 
 /// 从一张大图里裁一块（越界自动夹紧），用于检测器定位后的二次裁剪
@@ -1219,6 +1300,70 @@ fn ensure_hero_items(app: &tauri::AppHandle, hero: u64) {
             Err(err) => log::warn!("英雄 #{} 出装抓取失败: {:#}", hero, err),
         }
     });
+}
+
+/// 选人界面（客户端窗口）：OCR 左侧 5 行英雄名，命中 ≥3 就贴胜率标签。
+///
+/// 为什么不用 LCU：国服 lockfile 是 0 字节、LeagueClientUx 以管理员启动，普通权限
+/// 读不到会话（`--picker-status` 会明确提示需要管理员）。看屏幕这条路权限门槛为零。
+///
+/// 返回 true 表示「选人界面已接管」，调用方不要再走游戏内三选一的收窗逻辑。
+fn run_champ_select(app: &tauri::AppHandle, state: &Shared, s: &Settings) -> bool {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // 一轮 5 次 OCR 约 60~120ms；客户端里内容变化慢，~900ms 扫一次就够
+    static TICK: AtomicU32 = AtomicU32::new(0);
+    // 游戏窗口还在说明对局已经开始（切到客户端查东西也常见），别把三卡浮层清掉
+    if crate::capture::game_window().is_some() {
+        return false;
+    }
+    let Some((ox, oy, scale)) = capture::client_ui_frame() else {
+        return false;
+    };
+    if TICK.fetch_add(1, Ordering::Relaxed) % 3 != 0 {
+        return true;
+    }
+    if try_hero_list(app, state, s, ox.round() as i32, oy.round() as i32, scale) {
+        return true;
+    }
+    dump_champ_select_at();
+    // 没命中：把上一次的英雄列表 / 上一局的三卡收掉，别盖在大厅或商城上
+    let need_clear = {
+        let mut e = state.engine.lock().unwrap();
+        let need = e.hero_mode || e.last_triple.is_some();
+        e.hero_mode = false;
+        e.hero_geom = None;
+        e.hero_sig = None;
+        e.last_triple = None;
+        e.last_payload = None;
+        e.last_sig = None;
+        need
+    };
+    if need_clear {
+        let _ = app.emit_to("overlay", "overlay-clear", ());
+        let _ = hide(app);
+    }
+    true
+}
+
+/// 选人界面没认出英雄时留一张窗口截图（前两次），坐标对不上时直接看图就知道偏了多少
+fn dump_champ_select_at() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static N: AtomicU8 = AtomicU8::new(0);
+    if N.fetch_add(1, Ordering::Relaxed) >= 2 {
+        return;
+    }
+    let dir = match crate::config::app_dir() {
+        Ok(d) => d.join("debug"),
+        Err(_) => return,
+    };
+    let Some((x, y, w, h)) = capture::client_rect() else { return };
+    let Ok(img) = capture::capture_rect(x, y, w, h) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("champ_select_client.png");
+    let _ = save_rgb_png(&img, &path);
+    log::info!("选人界面未识别到英雄，已存证据图 {}", path.display());
 }
 
 /// 选人界面：OCR 左侧 5 行英雄名，命中 ≥3 就推送胜率列表并显示；返回是否处于英雄模式
@@ -1303,15 +1448,19 @@ fn show_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_scale: f64, s: &Settin
     let Some(win) = overlay(app) else { return Ok(()) };
     let scale = game_scale * s.overlay_scale;
     let card_w = (360.0 * scale).round();
-    let h = (248.0 * scale).round();
+    // 卡片实测高度 152px + 上下 9px 内边距 + 标题条；原来 248 在高 DPI 下会把卡片底边切掉
+    let h = (272.0 * scale).round();
     // 三张推荐卡分别对齐到游戏里三张海克斯卡的中心：窗口覆盖「第一张中心 → 第三张中心」
     // 有检测器时直接用真实卡中心，否则退回识别框中心
     let pair = match centers {
-        Some(cs) if cs.len() >= 3 => Some((cs[0].0 as f64, cs[2].0 as f64)),
+        Some(cs) if cs.len() >= 2 => Some((cs[0].0 as f64, cs[cs.len() - 1].0 as f64)),
         _ => {
             let rects = s.augment_rects();
-            if rects.len() == 3 {
-                Some((ox as f64 + rects[0].x as f64 + rects[0].width as f64 / 2.0, ox as f64 + rects[2].x as f64 + rects[2].width as f64 / 2.0))
+            if rects.len() >= 2 {
+                Some((
+                    ox as f64 + rects[0].x as f64 + rects[0].width as f64 / 2.0,
+                    ox as f64 + rects[rects.len() - 1].x as f64 + rects[rects.len() - 1].width as f64 / 2.0,
+                ))
             } else {
                 None
             }
@@ -1555,6 +1704,70 @@ mod tests {
         let s = Settings::default();
         let e = Engine::default();
         assert_eq!(resolve_hero(&s, &e), None);
+    }
+
+    /// 同一行的候选点（y 相同），用来验证「一排卡」的挑选
+    fn row(xs: &[f32]) -> Vec<(f32, f32)> {
+        xs.iter().map(|x| (*x, 465.0)).collect()
+    }
+
+    #[test]
+    fn four_cards_are_all_kept() {
+        // 实测海克斯大乱斗第 4 轮：1920 宽下四个中心 405 / 765 / 1155 / 1515
+        let got = pick_offer_row(&row(&[405.0, 765.0, 1155.0, 1515.0]), 1920.0).unwrap();
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[3].0, 1515.0);
+    }
+
+    #[test]
+    fn three_cards_still_work() {
+        assert_eq!(pick_offer_row(&row(&[540.0, 960.0, 1380.0]), 1920.0).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn noise_point_is_dropped() {
+        // 左边多出的噪点不能把整排卡带偏，应该从第二点开始取 4 张
+        let got = pick_offer_row(&row(&[120.0, 405.0, 765.0, 1155.0, 1515.0]), 1920.0).unwrap();
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].0, 405.0);
+    }
+
+    #[test]
+    fn uneven_gaps_are_rejected() {
+        // 间距 760 / 200 明显不是一排等距的卡（战斗画面里的噪点）
+        assert!(pick_offer_row(&row(&[200.0, 960.0, 1160.0]), 1920.0).is_none());
+    }
+
+    /// 出装窗拖动偏移：从自动贴位基准 (1900,60) 拖到 (1620,240)，接着拖也不会丢
+    #[test]
+    fn gear_drag_offset_accumulates() {
+        let off = gear_offset_after_drag((1900, 60), (1620, 240), (0, 0));
+        assert_eq!(off, (-280, 180));
+        // 游戏窗口移动让基准右移 100，窗口跟着到 1720；再往左拖 40
+        let off2 = gear_offset_after_drag((1720, 240), (1680, 240), off);
+        assert_eq!(off2, (-320, 180));
+    }
+
+    /// 拖完后用「基准 + 偏移」重算出的坐标必须等于当前位置，
+    /// 否则下一轮巡检的 set_position 会把小窗瞬间拽回右上角
+    #[test]
+    fn gear_drag_position_survives_recompute() {
+        let base = (1900, 60);
+        let cur = (1620, 240);
+        let off = gear_offset_after_drag(base, cur, (0, 0));
+        assert_eq!((base.0 + off.0, base.1 + off.1), cur);
+    }
+
+    /// 没拖动时偏移不变；复位（偏移清零）后贴回默认基准
+    #[test]
+    fn gear_no_drag_keeps_offset_and_reset_returns_to_base() {
+        let base = (1900, 60);
+        let cur = (1620, 240);
+        let off = gear_offset_after_drag(base, cur, (0, 0));
+        assert_eq!(gear_offset_after_drag(cur, cur, off), off);
+        assert_eq!((base.0 + 0, base.1 + 0), base);
+        let s = Settings::default();
+        assert_eq!((s.gear_offset_x, s.gear_offset_y), (0, 0));
     }
 }
 

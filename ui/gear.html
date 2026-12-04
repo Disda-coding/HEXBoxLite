@@ -15,14 +15,23 @@
   html,body{
     margin:0;height:100%;background:transparent;overflow:hidden;
     font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
-    user-select:none;cursor:none;
+    user-select:none;cursor:grab;
   }
+  /* 整块面板按住即可拖动；拖出小窗也不会丢事件（走 Tauri 原生 startDragging） */
+  body.dragging,body.dragging #box{cursor:grabbing;}
   #box{
+    position:relative;
     display:block;width:100%;height:100%;
     padding:7px 9px 9px;
     background:rgba(11,9,7,.9);
     border-right:3px solid var(--mustard);
     color:var(--paper);
+  }
+  /* 右侧 mustard 边框中间的点纹：暗示这里可以按住拖动，不占内容空间 */
+  #box::after{
+    content:"";position:absolute;right:-3px;top:50%;transform:translateY(-50%);
+    width:3px;height:26px;pointer-events:none;
+    background:repeating-linear-gradient(180deg,#f0c14b 0 2px,transparent 2px 5px);
   }
   #who{
     display:flex;align-items:baseline;gap:6px;
