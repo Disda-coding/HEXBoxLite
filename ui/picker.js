@@ -53,6 +53,54 @@ function section(title, note, rows, opts = {}) {
   </section>`;
 }
 
+/* ---- 高度自适应 --------------------------------------------------
+   窗口高度原来写死 470px，5 我方 + 9 替补共 14 行会直接被裁掉一半。
+   每次渲染后量测 .hud 的真实内容高度，通过 picker_fit 命令交给 Rust 收紧窗口
+   （与 gear.js 的 gear_fit 同一套路，只依赖 invoke，不依赖未验证的
+   window.__TAURI__.webviewWindow / dpi 全局模块）。屏幕装不下时 Rust 返回
+   compact=true，前端切紧凑排版再量一次，压缩行距而不是裁掉行。
+   Rust 侧轮询只管位置与显隐，不再 set_size，避免把算好的高度覆盖回去。 */
+let lastNeed = -1;
+let compact = false;
+let fitting = false;
+
+function scheduleFit() {
+  requestAnimationFrame(fitHud);
+}
+
+function debug(msg) {
+  try { if (invoke) Promise.resolve(invoke("ui_debug", { msg })).catch(() => {}); } catch (e) {}
+}
+
+async function fitHud() {
+  if (fitting) return;
+  fitting = true;
+  try {
+    const hud = document.querySelector(".hud");
+    const need = Math.ceil(Math.max(hud.scrollHeight, hud.getBoundingClientRect().height)) + 2;
+    if (Math.abs(need - lastNeed) < 1.5) return;
+    // 浏览器直接打开 picker.html（无 Tauri）：靠 create_picker 的 640 初值兜底，不会裁内容
+    if (!invoke) { lastNeed = need; return; }
+
+    const r = await invoke("picker_fit", { need, compact });
+    if (r && r.compact && !compact) {
+      compact = true;
+      hud.classList.add("compact");
+      lastNeed = -1;
+      debug(`picker fit 紧凑排版 need=${need} max=${Number(r.max || 0).toFixed(0)}`);
+      requestAnimationFrame(fitHud);
+      return;
+    }
+    // 成功后才记 lastNeed；中途抛错则下一轮 350ms 会重试
+    lastNeed = need;
+    debug(`picker fit need=${need} h=${Number(r && r.h || 0).toFixed(0)} max=${Number(r && r.max || 0).toFixed(0)} compact=${compact}`);
+  } catch (e) {
+    debug(`picker fit 失败 ${e}`);
+  } finally {
+    fitting = false;
+  }
+}
+
 function render(s) {
   const body = $("body");
   const modeEl = $("mode");
@@ -68,6 +116,7 @@ function render(s) {
       ${s.admin === false ? `<div style="margin-top:6px;color:#e0b46a">客户端以管理员启动，HexLite 需要同样以管理员运行才能读取选人数据。</div>` : ""}
     </div>`;
     foot.textContent = "";
+    scheduleFit();
     return;
   }
 
@@ -82,6 +131,7 @@ function render(s) {
   if (!ally.length && !enemy.length && !bench.length) {
     body.innerHTML = `<div class="empty"><b>${s.phase === "ChampSelect" ? "等待英雄锁定" : "等待进入选人"}</b>
       ${s.phase === "ChampSelect" ? "队友还没亮英雄，锁定后会自动带出胜率。" : "进入大乱斗选人后，这里会列出双方英雄的胜率。"}</div>`;
+    scheduleFit();
     return;
   }
 
@@ -89,6 +139,7 @@ function render(s) {
     section("我方", `${ally.length} 人`, ally) +
     section("替补席", bench.length ? `可换 ${bench.length}` : "", bench, { markBest: true }) +
     section("对手", enemy.length ? `${enemy.length} 人` : "", enemy);
+  scheduleFit();
 }
 
 async function loop() {

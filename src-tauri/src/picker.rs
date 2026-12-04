@@ -16,6 +16,11 @@ use tauri::Manager;
 /// 预览期间暂停自动轮询，否则「不在选人阶段」会立刻把窗口藏起来
 static PREVIEW_UNTIL: AtomicU64 = AtomicU64::new(0);
 
+/// 浮层宽度 / 初始高度（CSS px）。高度由 picker.js 量测内容后经 picker_fit 命令收紧，
+/// 这里只给一个足够大的初值：原来写死 470，5 我方 + 9 替补实测约 600，首帧必被裁。
+const PICKER_W_CSS: f64 = 320.0;
+const PICKER_H_INIT: f64 = 640.0;
+
 /// 一行展示数据（我方 / 敌方 / 替补席共用）
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Row {
@@ -277,21 +282,25 @@ fn hide(app: &tauri::AppHandle) {
     }
 }
 
-/// 贴客户端窗口右侧（右边放不下就退回左侧），竖直居上
+/// 贴客户端窗口右侧（右边放不下就退回左侧），竖直居上。
+/// 尺寸交给 picker_fit 命令按内容量测后收紧 —— 700ms 一轮的轮询如果
+/// 在这里再 set_size，会把页面算好的高度覆盖回去，又变回裁切。
 fn show_and_place(app: &tauri::AppHandle) {
     let Some(w) = app.get_webview_window("picker") else {
         return;
     };
-    const WW: i32 = 320;
+    let dpr = w.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
+    let ww = (PICKER_W_CSS * dpr).round() as i32;
     let (mut x, mut y) = (40, 120);
     if let Some((cx, cy, cw, _ch)) = crate::capture::client_rect() {
         let (sw, _sh) = crate::capture::screen_size();
-        // 默认贴右边；右边出屏再退回左边，两边都放不下就压到屏幕右缘内侧
+        // 默认贴右边；右边出屏再退回左边，两边都放不下就压到屏幕右缘内侧。
+        // 用物理宽度算，别再拿 CSS 的 320 去比（高 DPI 下会挤到屏外）。
         x = cx + cw + 10;
-        if x + WW > sw {
-            x = cx - WW - 10;
+        if x + ww > sw {
+            x = cx - ww - 10;
             if x < 0 {
-                x = (sw - WW - 8).max(0);
+                x = (sw - ww - 8).max(0);
             }
         }
         y = cy + 64;
@@ -302,12 +311,34 @@ fn show_and_place(app: &tauri::AppHandle) {
     }
 }
 
+/// 选人浮层按内容实测高度自适配：页面布局完成后把需要的高度报过来，
+/// 这里换算成物理像素 set_size。内容超过屏幕可用高度时返回 compact=true，
+/// 让前端切紧凑排版再量一次（压缩行距而不是裁掉行）。
+/// 与 gear_fit 同一套路，只依赖 invoke，不依赖 window.__TAURI__.webviewWindow / dpi。
+pub fn fit_height(app: &tauri::AppHandle, need: f64, compact: bool) -> serde_json::Value {
+    let Some(w) = app.get_webview_window("picker") else {
+        return serde_json::json!({ "compact": false, "h": need, "max": need });
+    };
+    let dpr = w.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
+    let (_, sh) = crate::capture::screen_size();
+    let y = w.outer_position().map(|p| p.y as f64).unwrap_or(0.0);
+    // outer_position / screen_size 都是物理像素，换回 CSS px，底部留 12px 余量
+    let max_h = ((sh as f64 - y) / dpr - 12.0).max(200.0);
+    let need_compact = need > max_h && !compact;
+    let h = need.min(max_h).max(200.0);
+    let _ = w.set_size(tauri::PhysicalSize::new(
+        (PICKER_W_CSS * dpr).round() as u32,
+        (h * dpr).round() as u32,
+    ));
+    serde_json::json!({ "compact": need_compact, "h": h, "max": max_h })
+}
+
 /// 浮层窗口：透明、置顶、不拦鼠标（只用来"看"，不影响点选）
 pub fn create_picker(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     let win = WebviewWindowBuilder::new(app, "picker", WebviewUrl::App("picker.html".into()))
         .title("HexLite Picker")
-        .inner_size(320.0, 470.0)
+        .inner_size(PICKER_W_CSS, PICKER_H_INIT)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -384,7 +415,6 @@ pub fn preview(app: &tauri::AppHandle) {
 pub fn relaunch_as_admin() -> Result<(), String> {
     #[cfg(windows)]
     unsafe {
-        use std::ffi::c_void;
         #[link(name = "shell32")]
         extern "system" {
             fn ShellExecuteW(
