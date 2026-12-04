@@ -52,6 +52,9 @@ pub struct Engine {
     /// 「隐藏海克斯」提示框的最近一次探测结果与时间（战斗画面里限流，避免每帧都 OCR）
     pub last_hint_seen: bool,
     pub last_hint_check: Option<Instant>,
+    /// 最近一次看到成排卡位（选卡界面）的时间：用于自适应轮询 ——
+    /// 只有这个时间还热的时候才按全速抓屏，其余时间放慢，别整局都在抓 2.5 次/秒。
+    pub last_offer_at: Option<Instant>,
     /// 左上角出装窗：上一次的几何与内容签名、上次同步时间
     pub gear_geom: Option<(i32, i32, u32, u32)>,
     /// 出装窗高度（CSS px）：由页面实测内容上报，字体/DPI 不同也不会切字
@@ -104,6 +107,7 @@ impl Default for Engine {
             hide_hint_misses: 0,
             last_hint_seen: false,
             last_hint_check: None,
+            last_offer_at: None,
             gear_geom: None,
             gear_h_css: GEAR_H_CSS,
             gear_sig: None,
@@ -453,12 +457,19 @@ fn analyze(img: &RgbImage) -> Crop {
 fn dump_offer_failure(crops: &[Crop], raws: &[(String, f64)]) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST_DUMP: AtomicU64 = AtomicU64::new(0);
+    static DUMPS: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     // 同一失败现场最多 5 秒存一次，避免战斗画面把磁盘写满。
     if now.saturating_sub(LAST_DUMP.load(Ordering::Relaxed)) < 5_000 {
         return;
     }
+    // 单次运行最多留 24 份现场：够复盘，不会再一局堆出 2GB（实测 503 份 / 2.2GB）。
+    // 复盘需要的永远是最近几次失败，早期那几百份只是把磁盘和 CPU 吃掉。
+    if DUMPS.load(Ordering::Relaxed) >= 24 {
+        return;
+    }
     LAST_DUMP.store(now, Ordering::Relaxed);
+    DUMPS.fetch_add(1, Ordering::Relaxed);
 
     let dir = crate::config::data_dir().join("debug").join("offer");
     if std::fs::create_dir_all(&dir).is_err() {
@@ -487,8 +498,8 @@ fn dump_offer_failure(crops: &[Crop], raws: &[(String, f64)]) {
     if let Some((x, y, w, h)) = capture::game_client_rect() {
         if let Ok(full) = capture::capture_rect(x, y, w, h) {
             if let Some(img) = image::RgbImage::from_raw(full.width, full.height, full.data) {
+                // 整屏只存一份滚动快照：以前连时间戳目录也存一份，等于每次 4.6MB×2 的 PNG 编码。
                 let _ = img.save(dir.join("full.png"));
-                let _ = img.save(stamped.join("full.png"));
             }
         }
     }
@@ -536,7 +547,20 @@ pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
         return None;
     }
     if let Some(t) = e.last_tick {
-        if t.elapsed() < Duration::from_millis(s.poll_interval_ms.min(2000)) {
+        // 自适应节流：刚看到成排卡位（选卡界面开着）才按设置的全速抓；
+        // 其余时间放慢到 3 倍（默认 250ms → 750ms）。
+        //
+        // 为什么：每抓一次整窗都要从游戏窗口 readback 一次。竞品在 4K / 7900 XTX 上
+        // 实测整窗 GDI 读一次会让游戏卡 75~108ms（GPU 只花 1ms，卡的是 flip-model
+        // 窗口的 CPU 回读）。我们原来 2.4 次/秒的抓屏，等于整局一直给游戏加卡顿源，
+        // 自己也一直占着 30% 单核。选卡界面只占一局里很短的时间，没必要全程全速。
+        let hot = e.last_offer_at.map(|t| t.elapsed() < Duration::from_secs(4)).unwrap_or(false);
+        let interval_ms = if hot {
+            s.poll_interval_ms.min(2000)
+        } else {
+            (s.poll_interval_ms.saturating_mul(3)).clamp(500, 1200)
+        };
+        if t.elapsed() < Duration::from_millis(interval_ms) {
             return None;
         }
     }
@@ -752,20 +776,26 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                 return None;
             }
         }
-        let mut e = state.engine.lock().unwrap();
-        if e.miss_count == 1 {
+        // 这里只用读一次 miss_count 打日志，engine 锁刻意**不**跨越下面的截图与 OCR：
+        // hide_hint_visible 内部是 GDI BitBlt + OCR，实测在游戏切画面时 BitBlt 会卡住，
+        // 一持有 engine 锁整机就假死 —— 控制台每 500ms 的 get_state 永远等锁，
+        // 窗口 Responding=false、日志也不再写（2026-12-04 23:55 现场就是这样）。
+        let miss_count = state.engine.lock().unwrap().miss_count;
+        if miss_count == 1 {
             let detail: Vec<String> = crops
                 .iter()
                 .enumerate()
                 .map(|(i, c)| format!("槽{} mean={:.0} std={:.1} gold={:.4}", i, c.mean, c.std, c.gold))
                 .collect();
-            log::info!("未通过三选一判定（连续 {} 次）: {}", e.miss_count, detail.join(" | "));
+            log::info!("未通过三选一判定（连续 {} 次）: {}", miss_count, detail.join(" | "));
         }
         // 推荐要一直挂到本轮海克斯选完。选完的判据是「海克斯卡没了」且
         // 「下方隐藏海克斯的框也没了」；刷新动画期间后者仍在，所以不会误收。
+        // 两步都在锁外：截图/OCR 慢或卡住都不影响 engine 锁。
         let hint = hide_hint_visible(state);
-        e.hide_hint_misses = if hint { 0 } else { e.hide_hint_misses.saturating_add(1) };
         let snap = crate::picker::snapshot();
+        let mut e = state.engine.lock().unwrap();
+        e.hide_hint_misses = if hint { 0 } else { e.hide_hint_misses.saturating_add(1) };
         // 只认这些明确的「已离开对局」状态；预览用的 ChampSelect 不该误伤当前推荐。
         let game_left = matches!(
             snap.phase.as_str(),
@@ -801,6 +831,10 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
         return None;
     }
+
+    // 检测器给出成排卡位 = 选卡界面开着：把轮询切回全速，并保持 4 秒
+    // （覆盖翻牌/重抽动画和选完的收尾），之后自动回落到慢速。
+    state.engine.lock().unwrap().last_offer_at = Some(Instant::now());
 
     // 进入三选一：退出英雄列表模式
     {
