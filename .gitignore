@@ -13,3 +13,5 @@ src-tauri/data/aram_missing.json
 
 # 签名私钥（不提交）
 .keys/
+
+target-l2check/
