@@ -82,6 +82,10 @@
     const rankTxt = c.rank === 1 ? '①' : c.rank === 2 ? '②' : '③';
     const num = c.score.toFixed(1);
     const [whole, frac] = num.split('.');
+    // 名字是否可信：只看「目录匹配分」，OCR 的 CTC 概率再高也不作数。
+    // 模糊匹配低于 90 分就挂「疑似」并把原文摊出来，别让 0.9 的观感骗人。
+    const lowMatch = (c.match_score == null ? 100 : c.match_score) < 90;
+    const suspect = lowMatch ? '<span class="q suspect">疑似</span>' : '';
     // ResG 全网胜率 + 相对本英雄的增量（正红负绿，和 ResG 站一致）
     const d = c.hero_delta;
     const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}">${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(1)}</i>`;
@@ -90,13 +94,13 @@
       <div class="rk">${rankTxt}</div>
       <div class="hd">
         <span class="nm">${esc(c.name)}</span>
-        <span class="q ${q.cls}">${q.txt}</span>
+        <span class="q ${q.cls}">${q.txt}</span>${suspect}
       </div>
       <div class="sc">
         <span class="num">${whole}<small>.${frac}</small></span>
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
-      <div class="rw">ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${games(c.games)}</span></div>
+      <div class="rw">${lowMatch ? `<span class="gm raw">原文「${esc(c.raw_text || '空')}」· 匹配 ${Math.round(c.match_score || 0)}</span>` : `ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${games(c.games)}</span>`}</div>
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }
@@ -133,7 +137,7 @@
   function render(rec) {
     if (!rec || !rec.candidates || !rec.candidates.length) { dbg('render 收到空数据'); return; }
     // 内容没变就不重绘（防止轮询反复重绘造成闪烁）
-    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.raw_text])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.items || []).length;
+    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.raw_text, Math.round((c.match_score == null ? 100 : c.match_score))])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.items || []).length;
     if (sig === lastSig) return;
     const first = !lastSig;
     lastSig = sig;

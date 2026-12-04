@@ -9,6 +9,11 @@ pub struct MatchResult {
     pub ocr_confidence: f64,
 }
 
+/// 第一名与第二名分差小于这个值，视为「没分辨出来」而不是「认出来了」
+const NEAR_TIE_GAP: f64 = 6.0;
+/// 近似重名时给的分：低于确认门槛（0.62），只会作为「疑似」出现在面板里
+const NEAR_TIE_SCORE: f64 = 60.0;
+
 /// 在目录中查找最相似的符文；低于阈值返回 None
 ///
 /// 顺序：① HexBox 别名表精确命中（白名单，救 OCR 常见误识）→ ② 模糊匹配
@@ -55,7 +60,10 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
         return match (hit, ambiguous) {
             (Some(i), false) => Some(MatchResult {
                 augment_index: i,
-                score: 88.0,
+                // 只认出头一个字只是「猜」：88 分会被算成 0.9 的高置信，
+                // 而实机里「易」「大」这种残字常常来自完全不相干的名字。压到确认门槛附近，
+                // 让它在面板里以「疑似」出现，而不是冒充认出来的结果。
+                score: 66.0,
                 raw_text: raw.to_string(),
                 ocr_confidence: ocr_conf,
             }),
@@ -63,6 +71,7 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
         };
     }
     let mut best: Option<(usize, f64)> = None;
+    let mut second: f64 = 0.0;
     for (i, a) in catalog.augments.iter().enumerate() {
         // 只来自官方名单、没有统计数据的条目单独走严格兜底，不参与普通模糊打分：
         // 否则候选池从 239 涨到 ~380，会把本来正确的答案抢走。
@@ -74,8 +83,12 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
             let s2 = similarity(&q, &a.norm_slug);
             s = s.max(s2);
         }
-        if s > best.map(|b| b.1).unwrap_or(0.0) {
+        let top = best.map(|b| b.1).unwrap_or(0.0);
+        if s > top {
+            second = top;
             best = Some((i, s));
+        } else if s > second {
+            second = s;
         }
     }
     // 目录里全是无统计数据条目时会没有 best，别在这里短路掉官方名单兜底
@@ -91,6 +104,19 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
     // OCR 置信度低时提高要求
     let need = if ocr_conf < 0.6 { need + 6.0 } else { need };
     if score >= need {
+        // 近似重名保护：目录里有一批「只差一个字」的孪生条目
+        // （更万用的瞄准镜 / 最万用的瞄准镜、珠光护手 / 珠光手镯、多重射击 / 三重射击）。
+        // OCR 漏认或认错那个关键字时会在两者之间跳，第二名咬得很近就说明这一帧根本没分辨出来，
+        // 与其按 90 分猜一个，不如压到确认门槛以下（0.60 < 0.62）当「疑似」。
+        let exact = catalog.augments[idx].norm_name == q;
+        if !exact && score - second < NEAR_TIE_GAP {
+            return Some(MatchResult {
+                augment_index: idx,
+                score: score.min(NEAR_TIE_SCORE),
+                raw_text: raw.to_string(),
+                ocr_confidence: ocr_conf,
+            });
+        }
         return Some(MatchResult { augment_index: idx, score, raw_text: raw.to_string(), ocr_confidence: ocr_conf });
     }
     // ③ 短名字的单字错字兜底：OCR 常把形近字认错（小蜜峰 → 小蜜蜂、死亡之坏 → 死亡之环），
@@ -266,6 +292,24 @@ mod tests {
     fn two_char_names_still_strict() {
         let c = cat_with(&["拯救", "夜狩"]);
         assert!(match_augment("夜守", 0.9, &c, 78.0).is_none());
+    }
+
+    /// 目录里真实存在的孪生条目：只差一个字，OCR 漏掉关键字时两边分数咬得很近
+    #[test]
+    fn near_duplicate_pair_is_not_guessed() {
+        let c = cat_with(&["更万用的瞄准镜", "最万用的瞄准镜", "万用瞄准镜"]);
+        // OCR 只认出后半截（首字丢了），两个候选分数几乎一样 → 不许按 90 分硬猜
+        let m = match_augment("万用的瞄准镜", 0.99, &c, 78.0).expect("应给出疑似候选");
+        assert!(m.score <= NEAR_TIE_SCORE, "近似重名必须压到确认门槛以下，实际 {}", m.score);
+    }
+
+    /// 但完整名字必须照常 100 分命中，别被近似重名保护误伤
+    #[test]
+    fn exact_name_still_wins_in_duplicate_pair() {
+        let c = cat_with(&["更万用的瞄准镜", "最万用的瞄准镜"]);
+        let m = match_augment("更万用的瞄准镜", 0.95, &c, 78.0).expect("完整名字应命中");
+        assert_eq!(c.augments[m.augment_index].name, "更万用的瞄准镜");
+        assert!((m.score - 100.0).abs() < 1e-9);
     }
 
     #[test]

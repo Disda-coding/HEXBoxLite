@@ -1262,7 +1262,7 @@
       $('debugOut').textContent =
         `存这儿：${r.dir}\n` +
         (r.results || []).map((x) =>
-          `[${x.slot}] ${x.origin} → 「${x.text}」 准头 ${x.conf.toFixed(2)} · 反色 ${x.inverted} · 亮度 ${x.mean.toFixed(0)} · 认成 ${x.matched || '无'}`
+          `[${x.slot}] ${x.origin} → 「${x.text}」 准头 ${x.conf.toFixed(2)} · 匹配 ${x.match == null ? '—' : Math.round(x.match)} · 反色 ${x.inverted} · 亮度 ${x.mean.toFixed(0)} · 认成 ${x.matched || '无'}`
         ).join('\n');
     } catch (err) {
       $('debugOut').textContent = '截不到：' + err;

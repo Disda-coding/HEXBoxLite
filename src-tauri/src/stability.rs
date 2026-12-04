@@ -21,8 +21,9 @@
 /// 名字对齐竞品协议里的 `CATALOGUE_CONFIRM_MIN_CONFIDENCE` 语义。
 pub const CATALOGUE_CONFIRM_MIN_CONFIDENCE: f64 = 0.62;
 
-/// 匹配分在单帧可信度里的权重：模糊匹配分低说明「不像这个符文名」，比 OCR 概率更致命
-const MATCH_WEIGHT: f64 = 0.55;
+/// 目录匹配分低于此值时，即便 OCR 概率再高也只能算「疑似」：
+/// 卡上印的名字对不对由匹配分决定，OCR 概率只说明「这些字形看得清」。
+pub const LOW_MATCH_CONFIDENCE: f64 = 0.90;
 
 /// 单帧单槽位观测。`augment_index = None` 表示这一帧没匹配到目录条目。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -50,13 +51,17 @@ impl Observation {
     }
 }
 
-/// 单帧可信度 = 目录匹配分与 OCR 概率的加权平均。
+/// 单帧可信度 = min(目录匹配分, OCR 概率)。
 ///
-/// 例：别名表精确命中（100 分）+ OCR 0.95 → 0.978；模糊匹配 82 分 + OCR 0.72 → 0.775。
+/// 以前用 0.55·匹配分 + 0.45·OCR 概率的加权平均，实机吃了大亏：CTC 对「字形」
+/// 一向很自信（0.98~0.99），于是模糊匹配只有 75 分的张冠李戴会被抬到 0.86，
+/// 80 分抬到 0.89，用户看到的是「0.9 以上」却明显认错了名字。
+/// 名字对不对**只由匹配分决定**，OCR 概率只能往下压（字形都没看清就别谈名字），
+/// 所以改成取小值：0.9 以上 ⇔ 目录匹配真的在 90 分以上。
 pub fn frame_confidence(match_score: f64, ocr_confidence: f64) -> f64 {
     let m = (match_score / 100.0).clamp(0.0, 1.0);
     let o = ocr_confidence.clamp(0.0, 1.0);
-    (MATCH_WEIGHT * m + (1.0 - MATCH_WEIGHT) * o).clamp(0.0, 1.0)
+    m.min(o)
 }
 
 /// 确认门槛与累计参数
@@ -329,8 +334,8 @@ mod tests {
         let out = t.observe(&[clean(1), clean(2), clean(3)], &cfg);
         assert_eq!(out.confirmed, 0);
         assert!(!out.gate_passes(&cfg));
-        // 单帧可信度本身很高（≈0.978），但帧数不够，只算候选
-        assert!(out.pending[0].unwrap().confidence > 0.95);
+        // 单帧可信度 = min(匹配分, OCR 概率) = 0.95，但帧数不够，只算候选
+        assert!((out.pending[0].unwrap().confidence - 0.95).abs() < 1e-9);
         assert_eq!(out.pending[0].unwrap().frames, 1);
     }
 
@@ -343,8 +348,8 @@ mod tests {
         assert_eq!(out.confirmed, 3);
         assert_eq!(out.slots, vec![Some(1), Some(2), Some(3)]);
         assert!(out.gate_passes(&cfg));
-        // 两帧都是 0.9775，平均后仍是 0.9775
-        assert!(out.payload_confidence > 0.97);
+        // 两帧都是 min(100 匹配, 0.95 OCR) = 0.95，平均后仍是 0.95
+        assert!(out.payload_confidence > 0.94);
         assert!(out.changed);
         // 第三帧内容不变，changed 应为 false
         let out3 = t.observe(&[clean(1), clean(2), clean(3)], &cfg);
@@ -476,9 +481,11 @@ mod tests {
 
     #[test]
     fn frame_confidence_shape() {
-        assert!((frame_confidence(100.0, 0.95) - 0.9775).abs() < 1e-9);
-        assert!((frame_confidence(82.0, 0.72) - 0.775).abs() < 1e-9);
+        // 取小值：OCR 再自信也抬不高匹配分（这正是「显示 0.9 却认错字」的根因）
+        assert!((frame_confidence(100.0, 0.95) - 0.95).abs() < 1e-9);
+        assert!((frame_confidence(82.0, 0.72) - 0.72).abs() < 1e-9);
+        assert!((frame_confidence(75.0, 0.99) - 0.75).abs() < 1e-9);
         assert_eq!(frame_confidence(0.0, 0.0), 0.0);
-        assert!((frame_confidence(-10.0, 2.0) - 0.45).abs() < 1e-9);
+        assert!((frame_confidence(-10.0, 2.0) - 0.0).abs() < 1e-9);
     }
 }

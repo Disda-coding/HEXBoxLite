@@ -132,6 +132,13 @@
   .tk .rw i.hi{color:#c23b1c;}
   .tk .rw i.lo{color:#2f7a3f;}
   .tk .rw .gm{margin-left:auto;font-size:12.5px;font-weight:700;color:#7a6f60;}
+  /* 疑似：模糊匹配分不到 90，原文摊在胜率那一行，字号压小但别溢出卡片 */
+  .tk .rw .gm.raw{
+    margin-left:0;font-family:"Cascadia Mono",Consolas,monospace;
+    font-size:11.5px;font-weight:700;color:var(--rust);
+    max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .tk .q.suspect{border-color:var(--rust);color:var(--rust);background:rgba(194,59,28,.08);}
 
   .tk .mt{
     margin:4px 0 0 39px;
