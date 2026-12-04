@@ -47,6 +47,9 @@ pub struct Engine {
     pub weak_count: u8,
     /// 连续几轮没看到下方「隐藏海克斯」框；与三卡消失一起作为选完的视觉证据
     pub hide_hint_misses: u8,
+    /// 「隐藏海克斯」提示框的最近一次探测结果与时间（战斗画面里限流，避免每帧都 OCR）
+    pub last_hint_seen: bool,
+    pub last_hint_check: Option<Instant>,
     /// 左上角出装窗：上一次的几何与内容签名、上次同步时间
     pub gear_geom: Option<(i32, i32, u32, u32)>,
     /// 出装窗高度（CSS px）：由页面实测内容上报，字体/DPI 不同也不会切字
@@ -96,6 +99,8 @@ impl Default for Engine {
             items_pending: None,
             weak_count: 0,
             hide_hint_misses: 0,
+            last_hint_seen: false,
+            last_hint_check: None,
             gear_geom: None,
             gear_h_css: GEAR_H_CSS,
             gear_sig: None,
@@ -607,6 +612,26 @@ fn hide_hint_visible(state: &Shared) -> bool {
     (t.contains("隐藏") && t.contains("海克斯")) || t.contains("隐藏海克斯")
 }
 
+/// 「隐藏海克斯」提示框的探测结果，带 0.9s 限流。
+///
+/// 战斗画面里检测器每帧都吐 0 个卡位，如果直接调 [`hide_hint_visible`]，
+/// 就要每 250ms 对一块 1600×300 的图做一次 OCR —— 比正常识别还贵。
+/// 这里把结果缓存 0.9s：选卡动画期间最多少认几帧，战斗期间只花 1 次/秒。
+fn offer_hint_gate(state: &Shared) -> bool {
+    {
+        let mut e = state.engine.lock().unwrap();
+        if let Some(t) = e.last_hint_check {
+            if t.elapsed() < Duration::from_millis(900) {
+                return e.last_hint_seen;
+            }
+        }
+        e.last_hint_check = Some(Instant::now());
+    }
+    let seen = hide_hint_visible(state);
+    state.engine.lock().unwrap().last_hint_seen = seen;
+    seen
+}
+
 /// 选人浮层已在后台轮询 LCU；借它的结果判断当前是否真的在大乱斗对局里。
 fn in_aram_game() -> bool {
     let p = crate::picker::snapshot();
@@ -672,9 +697,13 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
     }
     // 检测器漏检兜底：刷新海克斯时的重抽动画常让 ONNX 只吐 0~2 个点。
-    // 三张卡在客户端里永远横向三等分，按等分中心裁比写死 1080p 坐标稳；
-    // 只在确认处于大乱斗对局时启用，避免大厅/战斗画面误判。
-    if crops.is_empty() && !custom && in_aram_game() {
+    // 三张卡在客户端里永远横向三等分，按等分中心裁比写死 1080p 坐标稳。
+    //
+    // 闸门是「底部能看到『隐藏海克斯』提示」而不是「在大乱斗对局里」：
+    // 以前只判 in_aram_game()，于是整局战斗画面每 250ms 都被三等分裁三块去 OCR
+    // （日志里成片「条戮时同到了 / 彈球 / 木动如」），面板看着一直在识别，
+    // 实际永远 0 确认、浮层永远不弹 —— 正是「面板在动、游戏里没窗口」的来源。
+    if crops.is_empty() && !custom && in_aram_game() && offer_hint_gate(state) {
         if let Some((rx, ry, rw, rh)) = capture::game_client_rect() {
             let fw = (((rw as f32 / 3.0) * 0.82).round().max(260.0).min(560.0) as i32).min(rw);
             let fh = (((rh as f32) * 0.062).round().max(52.0).min(86.0) as i32).min(rh);
@@ -1619,7 +1648,17 @@ pub fn debug_capture(app: &tauri::AppHandle) -> Result<serde_json::Value> {
         let _ = save_gray_png(&pp.gray_preview, pp.width, pp.height, &dir.join(format!("debug_pre_{}.png", i)));
         let res = engine.recognize(&pp)?;
         let m = cat.as_ref().and_then(|c| match_augment(res.text.trim(), res.confidence, c, s.match_cutoff));
-        raws.push(serde_json::json!({"slot": i, "origin": origin, "text": res.text, "conf": res.confidence, "ms": res.elapsed_ms, "inverted": pp.inverted, "mean": pp.mean, "matched": m.map(|m| cat.as_ref().unwrap().augments[m.augment_index].name.clone())}));
+        raws.push(serde_json::json!({
+            "slot": i,
+            "origin": origin,
+            "text": res.text,
+            "conf": res.confidence,
+            "match": m.as_ref().map(|m| m.score),
+            "ms": res.elapsed_ms,
+            "inverted": pp.inverted,
+            "mean": pp.mean,
+            "matched": m.map(|m| cat.as_ref().unwrap().augments[m.augment_index].name.clone())
+        }));
         files.push(p);
     }
     let _ = state;
