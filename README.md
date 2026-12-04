@@ -60,7 +60,7 @@ cd HexLite
 
 ## 使用
 1. 运行 `dist\HexLite\hexlite.exe`（或 `src-tauri\target\release\hexlite.exe`，需能就近找到 `models\` 与 `onnxruntime.dll`）。
-2. 首次点「更新数据」：抓 ResG 全部英雄×符文统计 + Hexdata 评分，约 60 秒；同版本之后走缓存。
+2. 首次点「更新数据」：抓 ResG 全部英雄×符文统计 + Hexdata 评分，约 60 秒；同版本之后走缓存。启动时还会静默比对 ResG 版本与 Hexdata build id，发现新数据自动重建目录并立即生效（不必重启）；检查失败就沿用本地缓存，结果在「数据仓」卡片底部显示。
 3. 游戏用**无边框窗口**模式（独占全屏下 GDI 可能取不到图或被遮挡）。
 4. 进入对局后通过 LCU 自动识别当前英雄，也可在控制台手动指定。
 5. 三选一界面出现后约 0.3 秒，顶部叠加层显示每个选项的推荐序号、分数、胜率、样本量。
@@ -138,7 +138,7 @@ score = clamp(base + adj, 0, 100)
 
 ## 选人浮层（Champ Select HUD）
 
-客户端选人阶段，在客户区左侧贴一块深色浮层，列出**我方 5 人 + 替补席 + 对手**每个英雄的全服胜率、T 级和场次，替补席按胜率排序、最高的那条标亮。数据全部来自本地 `catalog.json`（ResG 大乱斗口径），不额外联网。
+客户端选人阶段，在客户端窗口**右侧**贴一块深色浮层（右侧放不下时退回左侧），列出**我方 5 人 + 替补席 + 对手**每个英雄的全服胜率、T 级和场次，替补席按胜率排序、最高的那条标亮。窗口高度按内容实测自适应，屏幕装不下时先收紧行距再裁高，不会切掉后面的行。数据全部来自本地 `catalog.json`（ResG 大乱斗口径），不额外联网。
 
 - **数据来源**：LCU 只读接口 `/lol-champ-select/v1/session`（`myTeam` / `theirTeam` / `benchChampions` / `localPlayerCellId`），700ms 轮询，只在 `phase == ChampSelect` 时显示，出选人就自动收起。
 - **不进选人也能看**：控制台「02 手活 → 选人浮层」点一下即用样例数据亮 12 秒；或 `hexlite.exe --picker-preview` 启动即预览。

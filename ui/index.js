@@ -331,6 +331,25 @@
         : `${s.name} 没拉到，当前用的是旧数据或仅另一源`;
     }
 
+    /* 启动时的两源自动查新：ResG 版本 / Hexdata build id 与本地目录比对 */
+    {
+      const dc = state.data_check || {};
+      const el = $('srcCheck');
+      if (el) {
+        const phase = dc.phase || 'idle';
+        let cls = '';
+        if (phase === 'checking' || phase === 'updating') cls = 'busy';
+        else if (phase === 'failed') cls = 'bad';
+        else if (phase === 'up-to-date' || phase === 'updated') cls = 'ok';
+        el.className = 'src-check' + (cls ? ' ' + cls : '');
+        const out = el.querySelector('span') || el;
+        out.textContent = (dc.message || '启动时自动查新 · 还没检查') + (dc.checked_at ? ' · ' + dc.checked_at : '');
+        el.title = (dc.remote_resg || dc.remote_hexdata)
+          ? `远端 ResG ${dc.remote_resg || '—'} / Hexdata ${dc.remote_hexdata || '—'}\n本地目录 ${(c && c.generated_at) || '—'}`
+          : '启动时自动比对两个统计源的版本，不一致就重建目录并立即生效';
+      }
+    }
+
     const nAug = c ? c.augments : 0;
     const nChamp = c ? c.champions : 0;
     const nHex = c ? c.hex_scored : 0;

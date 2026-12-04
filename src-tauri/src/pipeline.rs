@@ -876,51 +876,73 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         let weak = e.weak_count;
         e.status = format!("识别中 {} · OCR {:.0}ms", outcome.summary(), ocr_ms);
         if weak == 6 {
-            // 连续 6 次（约 1.5 秒）都没确认：清掉旧卡，别让上一轮结果假装有效。
-            // 这是「图已找到但 OCR/匹配失败」的现场，与检测器找不到卡分开留证。
+            // HexBox 状态机：retained:visible_augment_frame_ocr_empty —— 画面还在但 OCR 读不出，
+            // 属于识别抖动，不该清掉已经确认的推荐。只有「确认卡牌消失」才允许收窗。
             if s.dump_offer_crops {
                 drop(e);
                 dump_offer_failure(&crops, &raws);
                 e = state.engine.lock().unwrap();
             }
-            e.status = "三选一识别失败，正在重试…".into();
-            e.last_payload = None;
-            e.last_sig = None;
-            e.same_sig = 0;
-            e.last_conf = vec![0.0; 3];
-            e.payload_conf = 0.0;
-            e.confirmed_slots = 0;
-            e.tracker.reset();
+            e.status = "画面仍在 · 识别中，保留上次确认".into();
             drop(e);
-            let _ = app.emit_to("overlay", "overlay-clear", ());
-            log::info!("连续 6 次没通过确认门槛，清空叠加层等待重试");
+            log::info!("连续 6 次没通过确认门槛，但海克斯画面仍在：保留上次确认结果");
         }
         return None;
     }
     state.engine.lock().unwrap().weak_count = 0;
 
-    // 刷新后的新卡必须连续 3 轮给出同一组结果才能替换已经在显示的推荐。
-    // 否则刷新动画里 OCR 把某张卡认成别的符文，单帧/两帧就会把推荐带偏。
-    {
+    // HexBox 状态机（从二进制字符串实证）：
+    // - 同帧相同结果：保留；更差/子集：保留；
+    // - 不同帧的互补部分：upgraded:complementary_partial_merge，直接合并；
+    // - 冲突的新组合：pending_new_frame_confirmation_1_of_2，连续确认后才替换。
+    let slots = {
         let mut e = state.engine.lock().unwrap();
         let old = e.last_triple.clone();
-        let stable = if force || old.is_none() || slots == old.clone().unwrap_or_default() {
+        if force || old.is_none() {
             e.pending_triple = None;
             e.pending_triple_frames = 0;
-            true
-        } else if e.pending_triple.as_ref() == Some(&slots) {
-            e.pending_triple_frames = e.pending_triple_frames.saturating_add(1);
-            e.pending_triple_frames >= 3
+            slots
+        } else if slots == old.clone().unwrap_or_default() {
+            e.pending_triple = None;
+            e.pending_triple_frames = 0;
+            slots
         } else {
-            e.pending_triple = Some(slots.clone());
-            e.pending_triple_frames = 1;
-            false
-        };
-        if !stable {
-            e.status = format!("刷新中 · 新组合待确认 {}/3", e.pending_triple_frames);
-            return None;
+            let prev = old.unwrap_or_default();
+            let conflict = (0..prev.len().min(slots.len())).any(|i| {
+                prev[i].is_some() && slots[i].is_some() && prev[i] != slots[i]
+            });
+            let adds = (0..prev.len().min(slots.len()))
+                .filter(|&i| prev[i].is_none() && slots[i].is_some()).count();
+            if !conflict && adds > 0 {
+                // 互补帧：把新确认的槽位补进已显示结果，不丢弃旧结果。
+                let mut merged = prev;
+                for i in 0..merged.len().min(slots.len()) {
+                    if merged[i].is_none() && slots[i].is_some() {
+                        merged[i] = slots[i];
+                    }
+                }
+                log::info!("海克斯互补帧合并：补进 {} 个槽位 {:?}", adds, merged);
+                e.pending_triple = None;
+                e.pending_triple_frames = 0;
+                merged
+            } else if e.pending_triple.as_ref() == Some(&slots) {
+                e.pending_triple_frames = e.pending_triple_frames.saturating_add(1);
+                if e.pending_triple_frames >= 3 {
+                    e.pending_triple = None;
+                    e.pending_triple_frames = 0;
+                    slots
+                } else {
+                    e.status = format!("刷新中 · 新组合待确认 {}/3", e.pending_triple_frames);
+                    return None;
+                }
+            } else {
+                e.pending_triple = Some(slots.clone());
+                e.pending_triple_frames = 1;
+                e.status = "刷新中 · 新组合待确认 1/3".into();
+                return None;
+            }
         }
-    }
+    };
 
     let hero = {
         let e = state.engine.lock().unwrap();

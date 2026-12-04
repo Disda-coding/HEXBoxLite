@@ -38,6 +38,8 @@ pub struct AppState {
     pub engine: Mutex<pipeline::Engine>,
     pub data_log: Mutex<Vec<String>>,
     pub data_building: Mutex<bool>,
+    /// 最近一次启动时的两源版本检查状态（idle / checking / up-to-date / updating / updated / failed）
+    pub data_check: Mutex<serde_json::Value>,
 }
 
 impl AppState {
@@ -92,6 +94,10 @@ pub fn run() -> Result<()> {
         engine: Mutex::new(pipeline::Engine::default()),
         data_log: Mutex::new(vec![format!("HexLite {} 启动", env!("CARGO_PKG_VERSION"))]),
         data_building: Mutex::new(false),
+        data_check: Mutex::new(serde_json::json!({
+            "phase": "idle", "checked_at": "", "remote_resg": "", "remote_hexdata": "",
+            "stale": false, "message": "还没检查",
+        })),
     });
 
     // 启动时加载离线目录（若有）
@@ -167,15 +173,18 @@ pub fn run() -> Result<()> {
                 .await;
             });
 
-            // 数据热更新：拉仓库 raw 上的 catalog 数据包，sha256 校验后替换磁盘文件。
-            // 本次运行继续用已加载的目录，下次启动生效；失败不影响启动。
-            tauri::async_runtime::spawn(async move {
-                let dir = config::data_dir();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    dataupdate::auto_check(&dir);
-                })
-                .await;
-            });
+            // 启动时联网检查两个统计源：ResG 版本 / Hexdata build id。
+            // 和本地 catalog.meta 比对，过期就重建目录并热替换内存（立即生效，不用重启）。
+            // 任何一步失败都只记日志、保留旧数据，不阻塞界面。
+            {
+                let shared = app.state::<Shared>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        auto_check_sources(&shared);
+                    })
+                    .await;
+                });
+            }
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -259,6 +268,7 @@ pub fn run() -> Result<()> {
             reset_rects,
             ui_debug,
             gear_fit,
+            picker_fit,
             get_picker_state,
             picker_preview,
             relaunch_as_admin,
@@ -297,6 +307,12 @@ fn ui_debug(state: tauri::State<'_, Shared>, msg: String) {
 #[tauri::command]
 fn gear_fit(app: tauri::AppHandle, h: f64) {
     pipeline::gear_fit(&app, h);
+}
+
+/// 选人浮层按内容实测高度自适配（页面在布局完成后调用）
+#[tauri::command]
+fn picker_fit(app: tauri::AppHandle, need: f64, compact: bool) -> serde_json::Value {
+    picker::fit_height(&app, need, compact)
 }
 
 #[tauri::command]
@@ -383,6 +399,7 @@ fn get_state(state: tauri::State<'_, Shared>) -> serde_json::Value {
             "status": engine.status,
         },
         "logs": state.data_log.lock().unwrap().clone(),
+        "data_check": state.data_check.lock().unwrap().clone(),
         "capture": capture::report_json(),
         "update": update::snapshot(),
         "building": *state.data_building.lock().unwrap(),
@@ -641,6 +658,102 @@ fn hero_items(state: tauri::State<'_, Shared>, hero_id: u64) -> Option<serde_jso
         "hex": pack(hex).into_iter().take(5).collect::<Vec<_>>(),
         "order": order,
     }))
+}
+
+/// 启动时联网检查 ResG / Hexdata 版本，过期则重建目录并热替换内存。
+/// 全程静默：失败只写日志和状态，不影响识别。
+fn auto_check_sources(shared: &Shared) {
+    fn set_check(shared: &Shared, v: serde_json::Value) {
+        *shared.data_check.lock().unwrap() = v;
+    }
+
+    let local = shared.catalog.lock().unwrap().as_ref().map(|c| {
+        (c.meta.resg_version.clone(), c.meta.hexdata_build.clone(), c.meta.generated_at.clone())
+    });
+    set_check(shared, serde_json::json!({
+        "phase": "checking", "checked_at": "", "remote_resg": "", "remote_hexdata": "",
+        "stale": false, "message": "正在检查两个源…",
+    }));
+
+    let (remote_resg, remote_hexdata) = match datasource::remote_stamp() {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("两源版本检查失败，继续用本地数据：{:#}", e);
+            set_check(shared, serde_json::json!({
+                "phase": "failed", "checked_at": now_stamp(), "remote_resg": "", "remote_hexdata": "",
+                "stale": false, "message": format!("检查失败：{}，用本地缓存", e),
+            }));
+            return;
+        }
+    };
+
+    let (local_resg, local_hexdata, local_at) = local.unwrap_or_default();
+    let stale = local_resg != remote_resg || local_hexdata != remote_hexdata;
+    set_check(shared, serde_json::json!({
+        "phase": if stale { "updating" } else { "up-to-date" },
+        "checked_at": now_stamp(),
+        "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
+        "stale": stale,
+        "message": if stale { "发现新数据，正在更新…" } else { "两个源都是最新" },
+    }));
+
+    if !stale {
+        shared.log(format!("两源检查：已是最新（ResG {} / Hexdata {}）", remote_resg, remote_hexdata));
+        return;
+    }
+
+    shared.log(format!(
+        "两源检查：本地 {} / {} → 远端 {} / {}，开始重建…",
+        local_resg, local_hexdata, remote_resg, remote_hexdata
+    ));
+    let dir = config::data_dir();
+    let st = shared.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let progress = datasource::Progress {
+            log: move |s: String| st.log(s),
+        };
+        progress.build(&dir)
+    }));
+    match result {
+        Ok(Ok(c)) => {
+            shared.log(format!("目录已更新：{} 符文 / {} 英雄", c.augments.len(), c.champions.len()));
+            *shared.catalog.lock().unwrap() = Some(Arc::new(c));
+            set_check(shared, serde_json::json!({
+                "phase": "updated", "checked_at": now_stamp(),
+                "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
+                "stale": false, "message": "已更新到最新",
+            }));
+        }
+        Ok(Err(e)) => {
+            shared.log(format!("目录更新失败，继续用本地数据: {:#}", e));
+            set_check(shared, serde_json::json!({
+                "phase": "failed", "checked_at": now_stamp(),
+                "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
+                "stale": true, "message": format!("更新失败：{}", e),
+            }));
+        }
+        Err(_) => {
+            shared.log("目录更新过程中发生 panic，继续用本地数据".into());
+            set_check(shared, serde_json::json!({
+                "phase": "failed", "checked_at": now_stamp(),
+                "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
+                "stale": true, "message": "更新失败（内部错误）",
+            }));
+        }
+    }
+    let _ = local_at;
+}
+
+/// 给状态面板用的短时间戳（本地时间 hh:mm:ss）
+fn now_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        % 86400;
+    // UTC+8，仅展示用
+    let local = (secs + 8 * 3600) % 86400;
+    format!("{:02}:{:02}:{:02}", local / 3600, (local % 3600) / 60, local % 60)
 }
 
 #[tauri::command]

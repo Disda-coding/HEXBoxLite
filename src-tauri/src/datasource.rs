@@ -24,6 +24,32 @@ pub struct Progress<F: Fn(String)> {
     pub log: F,
 }
 
+/// 轻量检查两个源的远端版本：只拉 ResG 版本列表 + Hexdata build id，
+/// 不拉 173 个英雄详情。用于启动时判断本地 catalog 是否过期。
+pub fn remote_stamp() -> Result<(String, String)> {
+    let client = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
+    // get_text / get_json_esm 是 Progress 的关联函数（不带 self），不能当实例方法调。
+    // F 只用于 build() 的进度回调，这里给个空实现即可。
+    type P = Progress<fn(String)>;
+    let doc = P::get_json_esm(&client, &format!("{}/versions.js", RESG_CDN))?;
+    let versions: Vec<VersionInfo> = serde_json::from_value(doc)
+        .context("解析 ResG 版本列表失败")?;
+    let patch = versions
+        .first()
+        .map(|v| v.version.clone())
+        .ok_or_else(|| anyhow!("ResG 无可用版本"))?;
+    // Hexdata 的 build id 在页面一个属性里，取到即停，不解析整张表
+    let html = P::get_text(&client, &format!("{}/augments", HEXDATA_SITE))?;
+    let hex_build = html
+        .split("data-hexdata-build-id=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok((patch, hex_build))
+}
+
 impl<F: Fn(String)> Progress<F> {
     fn client() -> Result<ureq::Agent> {
         Ok(ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build())

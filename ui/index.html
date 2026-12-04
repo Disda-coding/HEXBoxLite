@@ -945,6 +945,13 @@ select.inp{background-image:none;padding-right:9px;}
 .src-row.stale > em,.src-row.stale > span{color:var(--rust);}
 .src-row.busy .dot{background:var(--mustard);animation:srcpulse 1s ease-in-out infinite;}
 @keyframes srcpulse{50%{opacity:.25;}}
+/* 启动时的两源自动查新状态 */
+.src-check{display:flex;align-items:baseline;gap:7px;margin-top:2px;font-size:10px;line-height:1.5;color:var(--ink-3);}
+.src-check .dot{width:6px;height:6px;border-radius:50%;background:#c9c3b8;flex:none;align-self:center;}
+.src-check.ok .dot{background:var(--pine);}
+.src-check.busy .dot{background:var(--mustard);animation:srcpulse 1s ease-in-out infinite;}
+.src-check.bad .dot{background:var(--rust);}
+.src-check > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
 /* ---- 搜索 ---- */
 .search-wrap{
@@ -1421,6 +1428,7 @@ table.roster td.nm{gap:9px;}
         <div class="src-stat" id="srcStat">
           <div class="src-row" id="srcResg"><i class="dot"></i><b>ResG</b><em>—</em><span>未更新</span></div>
           <div class="src-row" id="srcHexdata"><i class="dot"></i><b>Hexdata</b><em>—</em><span>未更新</span></div>
+          <div class="src-check" id="srcCheck"><i class="dot"></i><span>启动时自动查新 · 还没检查</span></div>
         </div>
 
         <button class="btn solid" id="btnRefresh2" style="margin-top:16px">
