@@ -348,8 +348,58 @@ pub fn looks_blank(img: &RgbImage) -> bool {
     max_l.saturating_sub(min_l) < 4
 }
 
+/// 单次截图的超时上限。GDI `BitBlt` 在锁屏 / 显示器休眠 / 独占全屏切换时
+/// 会**永久阻塞**（在内核里等垂直回扫），卡住后线程再也回不来 —— 表现就是
+/// 「运行假死」：窗口还在、控制台能点，但识别与日志全停。
+const CAPTURE_TIMEOUT_MS: u64 = 3000;
+/// 卡住后的冷却截止时刻（unix ms）与连续卡住次数
+static CAP_STUCK_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static CAP_STUCK_STREAK: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// 抓取屏幕区域，按设置自动选择后端。
+///
+/// 外层套一层超时保护：真机上出现过 `BitBlt` 卡死把整条识别线程吃掉的情况，
+/// 超时后本轮返回错误并进入冷却（冷却期内直接失败，不再新起线程），
+/// 系统恢复后自动继续。
 pub fn capture_rect(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
+    let now = now_ms();
+    let until = CAP_STUCK_UNTIL_MS.load(Ordering::Relaxed);
+    if now < until {
+        return Err(anyhow!("截图冷却中（上一帧卡住），还需 {} ms", until - now));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(capture_rect_inner(x, y, w, h));
+    });
+    match rx.recv_timeout(Duration::from_millis(CAPTURE_TIMEOUT_MS)) {
+        Ok(r) => {
+            CAP_STUCK_STREAK.store(0, Ordering::Relaxed);
+            r
+        }
+        Err(_) => {
+            let streak = CAP_STUCK_STREAK.fetch_add(1, Ordering::Relaxed) + 1;
+            // 连续卡住就指数退避（2s → 4s → 8s → 16s，上限 30s），别每轮再挂一个死线程
+            let cool = (2000u64 << (streak.saturating_sub(1)).min(4)).min(30_000);
+            CAP_STUCK_UNTIL_MS.store(now_ms() + cool, Ordering::Relaxed);
+            log::warn!(
+                "截图超时 {} ms（连续 {} 次），暂停截图 {} ms —— BitBlt 可能被锁屏/独占全屏卡住",
+                CAPTURE_TIMEOUT_MS,
+                streak,
+                cool
+            );
+            Err(anyhow!("截图超时（BitBlt 卡住）"))
+        }
+    }
+}
+
+fn capture_rect_inner(x: i32, y: i32, w: i32, h: i32) -> Result<RgbImage> {
     match backend() {
         Backend::Gdi => {
             let img = capture_rect_gdi(x, y, w, h)?;
