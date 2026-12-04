@@ -802,6 +802,19 @@ body{background:var(--paper);background-image:none;}
 }
 .head-meta span+span::before{content:"·";margin-right:16px;color:#d6cfc5;}
 .head-meta b{color:var(--ink-2);font-weight:600;}
+/* 顶栏两源版本徽章：常驻首屏，有新版变红、检查中变淡 */
+.head-meta .src-badge{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:1px 8px;border:1px solid rgba(23,19,14,.3);
+  background:rgba(255,255,255,.42);
+  font-size:10.5px;letter-spacing:.04em;
+  box-shadow:1px 1px 0 rgba(23,19,14,.16);
+}
+.head-meta .src-badge::before{content:none;}
+.head-meta .src-badge b{font-family:"Bahnschrift",monospace;font-weight:700;color:var(--ink);}
+.head-meta .src-badge.stale{border-color:var(--rust);background:rgba(180,56,26,.14);}
+.head-meta .src-badge.stale b{color:var(--rust);}
+.head-meta .src-badge.busy{opacity:.6;}
 
 /* 报头右侧：当前英雄的启动图（拿不到图就整块隐藏） */
 .head-art{
@@ -1267,7 +1280,8 @@ table.roster td.nm{gap:9px;}
       <div class="head-meta">
         <span>PATCH <b id="headPatch">--.--</b></span>
         <span>更新 <b id="catTime">未更新</b></span>
-        <span>数据 ResG · Hexdata</span>
+        <span class="src-badge" id="headResg" title="ResG 数据版本">ResG <b>—</b></span>
+        <span class="src-badge" id="headHexdata" title="Hexdata 数据版本">Hexdata <b>—</b></span>
       </div>
     </header>
 
@@ -1611,7 +1625,7 @@ table.roster td.nm{gap:9px;}
           </div>
           <div class="field">
             <label>出装窗</label>
-            <div class="inl"><button class="btn ghost" id="btnGearReset" style="padding:3px 10px;font-size:11px">位置复位</button><span>按住小窗可拖</span></div>
+            <div class="inl"><button class="btn ghost" id="btnGearReset" style="padding:3px 10px;font-size:11px">位置复位</button><span>拖过即固定</span></div>
           </div>
           <div class="field">
             <label>浮窗大小</label>

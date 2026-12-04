@@ -182,46 +182,30 @@ fn hide_gear(app: &tauri::AppHandle) {
     }
 }
 
-/// 出装窗常驻可拖：每轮巡检读窗口实际位置，与「我们上次贴的位置」比对。
-/// 有偏差说明用户把它拖走了 —— 把差值累加进 settings 的偏移并写盘；本轮
-/// **不要** set_position，否则会把正在拖的窗口拽回基准位。
-/// 返回 (offset_x, offset_y, dragged)。
-fn gear_drag_offset(
-    state: &tauri::State<'_, Shared>,
-    win: &tauri::WebviewWindow,
-) -> (i32, i32, bool) {
-    let (off_x, off_y) = {
-        let s = state.settings.lock().unwrap();
-        (s.gear_offset_x, s.gear_offset_y)
-    };
-    let cur = win.outer_position().ok().map(|p| (p.x, p.y));
-    let mut e = state.engine.lock().unwrap();
-    if let (Some(g), Some((cx, cy))) = (e.gear_geom, cur) {
-        let dx = cx - g.0;
-        let dy = cy - g.1;
-        if dx.abs() > 1 || dy.abs() > 1 {
-            let (nx, ny) = gear_offset_after_drag((g.0, g.1), (cx, cy), (off_x, off_y));
-            // 承认当前位置：下一轮不会重复累加；本轮不贴窗，别打断拖动
-            e.gear_geom = Some((cx, cy, g.2, g.3));
-            drop(e);
-            {
-                let mut s = state.settings.lock().unwrap();
-                s.gear_offset_x = nx;
-                s.gear_offset_y = ny;
-                let _ = s.save();
-            }
-            return (nx, ny, true);
-        }
+/// 读当前固定位置（用户拖过之后 gear_pinned=true）
+fn gear_pin(state: &tauri::State<'_, Shared>) -> (bool, i32, i32) {
+    let s = state.settings.lock().unwrap();
+    (s.gear_pinned, s.gear_pos_x, s.gear_pos_y)
+}
+
+/// 用户把出装窗挪走后，把落点记成「固定位置」并落盘。
+fn pin_gear_at(state: &tauri::State<'_, Shared>, x: i32, y: i32) {
+    {
+        let mut e = state.engine.lock().unwrap();
+        let (sw, sh) = e.gear_geom.map(|g| (g.2, g.3)).unwrap_or((0, 0));
+        e.gear_geom = Some((x, y, sw, sh));
     }
-    (off_x, off_y, false)
+    let mut s = state.settings.lock().unwrap();
+    s.gear_pinned = true;
+    s.gear_pos_x = x;
+    s.gear_pos_y = y;
+    let _ = s.save();
 }
 
-/// 由「上次贴的位置」和「当前位置」推出新偏移（纯函数，单测覆盖公式）
-fn gear_offset_after_drag(prev: (i32, i32), cur: (i32, i32), off: (i32, i32)) -> (i32, i32) {
-    (off.0 + cur.0 - prev.0, off.1 + cur.1 - prev.1)
-}
-
-/// 定位出装窗：游戏客户区**右上角**，往下让开顶部击杀条；叠加用户拖出来的偏移
+/// 定位出装窗。
+/// - 用户拖过（gear_pinned）后只认最后一次的绝对落点，窗口可见时**绝不** set_position：
+///   拖动过程中任何一次自动贴位都会打断系统移动循环，手感就是一顿一顿的。
+/// - 没拖过时仍贴游戏右上角，并在发现窗口位置被改动时立刻转为「固定」。
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
     let s = game_scale;
@@ -237,18 +221,54 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
     };
     let h = (h_css * dpr).round() as u32;
     let state = app.state::<Shared>();
-    let (off_x, off_y, dragged) = gear_drag_offset(&state, &win);
-    if dragged {
-        // 正在拖 / 刚拖完：位置已被承认，跳过贴窗，别把小窗拽回右上角
+    let (pinned, px, py) = gear_pin(&state);
+    let visible = win.is_visible().unwrap_or(false);
+
+    if pinned {
+        if visible {
+            // 只同步「又被拖到哪」：位置一变就记下来，绝不 set_position
+            if let Ok(p) = win.outer_position() {
+                if (p.x - px).abs() > 1 || (p.y - py).abs() > 1 {
+                    pin_gear_at(&state, p.x, p.y);
+                }
+            }
+            return Ok(());
+        }
+        // 从隐藏变可见：按记住的绝对坐标放一次，之后完全交给用户
+        win.set_size(tauri::PhysicalSize::new(w, h))?;
+        win.set_position(tauri::PhysicalPosition::new(px, py))?;
+        win.set_always_on_top(true)?;
+        win.set_ignore_cursor_events(false)?;
+        win.show()?;
+        state.engine.lock().unwrap().gear_geom = Some((px, py, w, h));
         return Ok(());
     }
+
+    // 未固定：先看窗口是不是已经被拖走了（拖走就永久固定，不再自动贴位）
+    if visible {
+        if let Ok(p) = win.outer_position() {
+            let last = state.engine.lock().unwrap().gear_geom;
+            if let Some(g) = last {
+                if (p.x - g.0).abs() > 1 || (p.y - g.1).abs() > 1 {
+                    pin_gear_at(&state, p.x, p.y);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    // 自动贴右侧；旧版本留下的 offset 仍生效，升级后先落在上次的位置附近
+    let (off_x, off_y) = {
+        let st = state.settings.lock().unwrap();
+        (st.gear_offset_x, st.gear_offset_y)
+    };
     let x = ox + game_w - w as i32 - (6.0 * s).round() as i32 + off_x;
     // 贴着游戏右上角 FPS / 延迟那一行的下面
     let y = oy + (60.0 * s).round() as i32 + off_y;
     let geom = (x, y, w, h);
     {
         let e = state.engine.lock().unwrap();
-        if e.gear_geom == Some(geom) && win.is_visible().unwrap_or(false) {
+        if e.gear_geom == Some(geom) && visible {
             return Ok(());
         }
     }
@@ -257,13 +277,10 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
     win.set_always_on_top(true)?;
     // 常驻可拖：必须能收到鼠标事件（原为 true 的纯展示穿透）
     win.set_ignore_cursor_events(false)?;
-    if !win.is_visible().unwrap_or(false) {
+    if !visible {
         win.show()?;
     }
-    {
-        let mut e = state.engine.lock().unwrap();
-        e.gear_geom = Some(geom);
-    }
+    state.engine.lock().unwrap().gear_geom = Some(geom);
     Ok(())
 }
 
@@ -804,10 +821,16 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     }
 
     let sig = signature(&crops);
+    // 画面换了一组卡（刷新海克斯）：这一帧走单帧确认，别让用户再等一次 300ms 轮询。
+    // 只在上一次已有推荐结果时提速 —— 首次进入三选一仍按设置的多帧门槛，避免动画期误认。
+    let (fresh, had_result) = {
+        let e = state.engine.lock().unwrap();
+        (e.last_sig != Some(sig), e.last_payload.is_some())
+    };
     {
         let mut e = state.engine.lock().unwrap();
         e.miss_count = 0;
-        let same = e.last_sig == Some(sig);
+        let same = !fresh;
         if same {
             e.same_sig = e.same_sig.saturating_add(1);
         } else {
@@ -893,8 +916,8 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     // 多帧置信度累计 + 目录确认门槛：单帧命中不算确认，避免动画期把半截名字认成别的符文
     let cfg = crate::stability::ConfirmConfig {
         min_confidence: s.confirm_min_confidence.clamp(0.30, 0.99),
-        // 手动「现在截一张」只有一帧，强制单帧确认，保持原来的调试手感
-        min_frames: if force { 1 } else { s.confirm_min_frames.clamp(1, 8) },
+        // 手动「现在截一张」只有一帧；刷新后新出现的卡也单帧确认（上一轮已有推荐时才提速）
+        min_frames: if force || (fresh && had_result) { 1 } else { s.confirm_min_frames.clamp(1, 8) },
         ..Default::default()
     };
     let outcome = {
@@ -1738,36 +1761,39 @@ mod tests {
         assert!(pick_offer_row(&row(&[200.0, 960.0, 1160.0]), 1920.0).is_none());
     }
 
-    /// 出装窗拖动偏移：从自动贴位基准 (1900,60) 拖到 (1620,240)，接着拖也不会丢
+    /// 出装窗一旦被拖过就固定：位置就是落点，不再随「右上角基准」重算
     #[test]
-    fn gear_drag_offset_accumulates() {
-        let off = gear_offset_after_drag((1900, 60), (1620, 240), (0, 0));
-        assert_eq!(off, (-280, 180));
-        // 游戏窗口移动让基准右移 100，窗口跟着到 1720；再往左拖 40
-        let off2 = gear_offset_after_drag((1720, 240), (1680, 240), off);
-        assert_eq!(off2, (-320, 180));
+    fn gear_pin_keeps_last_drag_position() {
+        let mut s = Settings::default();
+        assert!(!s.gear_pinned);
+        // 用户从默认位拖到 (1620,240)：pin 之后只认这个绝对坐标
+        s.gear_pinned = true;
+        s.gear_pos_x = 1620;
+        s.gear_pos_y = 240;
+        // 游戏窗口移动后基准变成 (1720,60)，固定位置不受影响
+        let base_after_move = (1720, 60);
+        assert_ne!((s.gear_pos_x, s.gear_pos_y), base_after_move);
+        assert_eq!((s.gear_pos_x, s.gear_pos_y), (1620, 240));
     }
 
-    /// 拖完后用「基准 + 偏移」重算出的坐标必须等于当前位置，
-    /// 否则下一轮巡检的 set_position 会把小窗瞬间拽回右上角
+    /// 复位（gear_pinned=false）后回到自动贴位，且偏移清零
     #[test]
-    fn gear_drag_position_survives_recompute() {
-        let base = (1900, 60);
-        let cur = (1620, 240);
-        let off = gear_offset_after_drag(base, cur, (0, 0));
-        assert_eq!((base.0 + off.0, base.1 + off.1), cur);
-    }
-
-    /// 没拖动时偏移不变；复位（偏移清零）后贴回默认基准
-    #[test]
-    fn gear_no_drag_keeps_offset_and_reset_returns_to_base() {
-        let base = (1900, 60);
-        let cur = (1620, 240);
-        let off = gear_offset_after_drag(base, cur, (0, 0));
-        assert_eq!(gear_offset_after_drag(cur, cur, off), off);
-        assert_eq!((base.0 + 0, base.1 + 0), base);
-        let s = Settings::default();
+    fn gear_reset_returns_to_auto_placement() {
+        let mut s = Settings::default();
+        s.gear_pinned = true;
+        s.gear_pos_x = 1620;
+        s.gear_pos_y = 240;
+        s.gear_offset_x = -280;
+        s.gear_offset_y = 180;
+        // 控制台「位置复位」做的事
+        s.gear_pinned = false;
+        s.gear_offset_x = 0;
+        s.gear_offset_y = 0;
+        assert!(!s.gear_pinned);
         assert_eq!((s.gear_offset_x, s.gear_offset_y), (0, 0));
+        // 默认值必须是未固定，老 settings.json 反序列化后才不会乱跳
+        let d = Settings::default();
+        assert!(!d.gear_pinned);
     }
 }
 

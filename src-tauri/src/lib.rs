@@ -451,7 +451,15 @@ fn update_settings(state: tauri::State<'_, Shared>, patch: serde_json::Value) ->
         if let Some(v) = patch.get("overlay_scale").and_then(|v| v.as_f64()) {
             s.overlay_scale = v;
         }
-        // 出装窗位置复位：把拖动记下来的偏移清掉，下一轮巡检自然贴回右上角
+        // 出装窗：用户拖过就固定（gear_pinned），复位时清掉固定位置与旧偏移
+        if let Some(v) = patch.get("gear_pinned").and_then(|v| v.as_bool()) {
+            s.gear_pinned = v;
+            if !v {
+                s.gear_offset_x = 0;
+                s.gear_offset_y = 0;
+            }
+        }
+        // 旧字段：保留兼容（未固定时才作为自动贴位的基准偏移）
         if let Some(v) = patch.get("gear_offset_x").and_then(|v| v.as_i64()) {
             s.gear_offset_x = v as i32;
         }

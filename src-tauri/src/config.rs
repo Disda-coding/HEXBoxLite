@@ -32,6 +32,12 @@ pub struct Settings {
     /// 出装窗被用户拖走后记住的位置偏移（物理像素，相对自动贴位基准）
     pub gear_offset_x: i32,
     pub gear_offset_y: i32,
+    /// 用户是否已经把出装窗拖到自定义位置：true 后彻底停用自动贴位，
+    /// 只按最后一次拖动留下的绝对坐标显示（不再跟随游戏窗口/分辨率变化）。
+    pub gear_pinned: bool,
+    /// 用户最后一次拖到的绝对位置（物理像素），gear_pinned 为 true 时生效
+    pub gear_pos_x: i32,
+    pub gear_pos_y: i32,
     /// 调试：保存裁剪图到目录
     pub debug_dir: Option<PathBuf>,
     /// 用卡牌检测器自动定位三张卡（本机有 own-card-detector.onnx 时生效），关闭则用固定坐标
@@ -71,6 +77,9 @@ impl Default for Settings {
             overlay_scale: 1.0,
             gear_offset_x: 0,
             gear_offset_y: 0,
+            gear_pinned: false,
+            gear_pos_x: 0,
+            gear_pos_y: 0,
             debug_dir: None,
             use_detector: true,
             capture_backend: "auto".into(),

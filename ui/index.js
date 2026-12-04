@@ -337,6 +337,15 @@
         `远端 · ${remote || '未知'}`,
         `上次更新 ${s.updated_at || '—'}`,
       ].join('\n');
+      // 顶栏徽章：两个源的版本号常驻首屏，有新版时变红，检查中变淡
+      const badge = $(s.key === 'resg' ? 'headResg' : 'headHexdata');
+      if (badge) {
+        const b = badge.querySelector('b');
+        if (b) b.textContent = s.version || '—';
+        badge.classList.toggle('stale', !updating && (!s.ok || behind));
+        badge.classList.toggle('busy', !!updating);
+        badge.title = `${s.name} 本地 ${s.version || '—'}\n远端 ${remote || '未知'}\n上次更新 ${s.updated_at || '—'}`;
+      }
     }
 
     /* 启动时联网检查的摘要 */
@@ -1294,8 +1303,8 @@
   };
 
   $('btnGearReset').onclick = async () => {
-    await T.core.invoke('update_settings', { patch: { gear_offset_x: 0, gear_offset_y: 0 } });
-    $('debugOut').textContent = '出装窗位置已复位';
+    await T.core.invoke('update_settings', { patch: { gear_pinned: false, gear_offset_x: 0, gear_offset_y: 0 } });
+    $('debugOut').textContent = '出装窗位置已复位（恢复自动贴右上角）';
     refreshState();
   };
 
