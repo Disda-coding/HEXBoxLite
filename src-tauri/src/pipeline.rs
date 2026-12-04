@@ -643,6 +643,14 @@ fn in_aram_game() -> bool {
 /// 旧规则要求 ≥2 槽确认，导致整轮不提示。
 const SINGLE_SLOT_MIN_CONFIDENCE: f64 = 0.92;
 
+/// 底部能看到「隐藏海克斯」提示时（只有选卡界面才有这条提示），
+/// 单张卡的上屏门槛可以降到这个值。
+///
+/// 最后一轮常见「只认出一张、其余被选中动效/遮挡糊掉」：那张卡名字是精确命中
+/// 目录的 100 分，但 OCR 概率只有 0.8，置信被压到 0.84 —— 死守 0.92 的结果是
+/// 整轮都不弹窗，用户看到的就是「识别了、但没有悬浮推荐」。
+const PARTIAL_SLOT_MIN_CONFIDENCE: f64 = 0.75;
+
 fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) -> Option<Recommendation> {
     // 临时隐藏
     {
@@ -876,10 +884,11 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     }
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
     log::info!(
-        "识别完成 {}ms/OCR {}ms 单帧命中 {}/3: {}",
+        "识别完成 {}ms/OCR {}ms 单帧命中 {}/{}: {}",
         total_ms as i64,
         ocr_ms as i64,
         obs.iter().filter(|o| o.augment_index.is_some()).count(),
+        crops.len().max(1),
         raws.iter().map(|(t, sc)| format!("「{}」{:.0}", t, sc)).collect::<Vec<_>>().join(" | ")
     );
 
@@ -931,8 +940,25 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     );
 
     // 常规门槛：≥2 槽确认；高置信单槽兜底：只认出一张也上屏，其余标「未识别」。
+    let gate_passes = outcome.gate_passes(&cfg);
     let single_ok = outcome.confirmed >= 1 && outcome.payload_confidence >= SINGLE_SLOT_MIN_CONFIDENCE;
-    if !outcome.gate_passes(&cfg) && !single_ok {
+    // 第三条路：只认出一张、置信被 OCR 概率压到 0.8 左右时的兜底。
+    // 需要一条「这确实是在选卡」的旁证，二选一：
+    //   a) 底部 OCR 到「隐藏海克斯」——这条提示只有选卡界面才有；
+    //   b) 那张卡的名字与目录里某条**整名精确相同**（匹配分 100）且检测器给的是
+    //      3~4 张成排的卡位 —— 战斗噪声凑不出一个完整符文名。
+    // 名字已经精确命中，概率低只是字形糊，不该因此整轮不弹窗。
+    let exact_single = (0..slots.len())
+        .any(|i| slots[i].is_some() && raws.get(i).map(|r| r.1 >= 99.0).unwrap_or(false));
+    let partial_base = !gate_passes
+        && !single_ok
+        && outcome.confirmed >= 1
+        && outcome.payload_confidence >= PARTIAL_SLOT_MIN_CONFIDENCE;
+    // 精确整名 + 成排卡位已经够硬，这时不必再花一次底部 OCR
+    let exact_row = partial_base && exact_single && crops.len() >= 3;
+    let hint_seen = partial_base && !exact_row && offer_hint_gate(state);
+    let partial_ok = exact_row || hint_seen;
+    if !gate_passes && !single_ok && !partial_ok {
         let mut e = state.engine.lock().unwrap();
         e.weak_count = e.weak_count.saturating_add(1);
         let weak = e.weak_count;
@@ -950,6 +976,15 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             log::info!("连续 6 次没通过确认门槛，但海克斯画面仍在：保留上次确认结果");
         }
         return None;
+    }
+    if partial_ok {
+        log::info!(
+            "{}：只确认 {} 张、最弱 {:.0}%（不到单槽 {:.0}%）也上屏，其余标未识别",
+            if exact_row { "单张整名精确命中" } else { "底部「隐藏海克斯」在场" },
+            outcome.confirmed,
+            outcome.payload_confidence * 100.0,
+            SINGLE_SLOT_MIN_CONFIDENCE * 100.0
+        );
     }
     state.engine.lock().unwrap().weak_count = 0;
 
@@ -1169,14 +1204,21 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
         return Ok(None);
     };
     let (fw, fh) = (400i32, 72i32);
+    // 一排卡的标题在同一条基线上：用整排 y 的中位数裁剪，而不是每个点自己的 y。
+    // 检测器允许同一行的 y 散布到 ±3% 屏高（1440p 下约 43px），裁框只有 72px 高，
+    // 某个点一旦偏高/偏低，那张卡的标题就整块落在框外 —— 实机表现是「一排里
+    // 总有一张永远认不出来」，用户看到的就是「最后一轮没识别/没推荐」。
+    let mut ys: Vec<f32> = centers.iter().map(|c| c.1).collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let row_y = ys[ys.len() / 2];
     let mut crops = vec![];
     let mut scr = vec![];
-    for (cx, cy) in centers.iter() {
+    for (cx, _) in centers.iter() {
         let x = (*cx as i32 - fw / 2).max(0);
-        let y = (*cy as i32 - fh / 2).max(0);
+        let y = (row_y as i32 - fh / 2).max(0);
         let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
         crops.push(analyze(&img));
-        scr.push((rx + *cx as i32, ry + *cy as i32));
+        scr.push((rx + *cx as i32, ry + row_y as i32));
     }
     Ok(Some((crops, scr)))
 }
