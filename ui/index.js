@@ -313,6 +313,8 @@
     $('catTime2').textContent = when;
 
     /* 两个统计源各自的更新状态：catalog 里带 sources[]，老数据回退到单源字段 */
+    const chk = state.data_check || {};
+    const updating = chk.phase === 'updating' || chk.phase === 'checking' || !!state.building;
     const srcs = (c && c.sources) ? c.sources : [
       { key: 'resg', name: 'ResG', version: c ? c.resg_version : '', updated_at: c ? c.generated_at : '', ok: !!(c && c.resg_version) },
       { key: 'hexdata', name: 'Hexdata', version: c ? c.hexdata_build : '', updated_at: c ? c.generated_at : '', ok: !!(c && c.hexdata_build) },
@@ -322,13 +324,48 @@
       if (!row) continue;
       const em = row.querySelector('em');
       const span = row.querySelector('span');
+      const remote = s.key === 'resg' ? chk.remote_resg : chk.remote_hexdata;
+      const behind = !!(remote && s.version && remote !== s.version);
       em.textContent = s.version || '—';
-      span.textContent = (state.building ? '更新中…' : (s.ok ? '更新于 ' + fmtTime(s.updated_at) : '未更新'));
-      row.classList.toggle('stale', !state.building && !s.ok);
-      row.classList.toggle('busy', !!state.building);
-      row.title = s.ok
-        ? `${s.name} · ${s.version || '—'}\n上次更新 ${s.updated_at || '—'}`
-        : `${s.name} 没拉到，当前用的是旧数据或仅另一源`;
+      span.textContent = updating
+        ? (behind ? '发现新版…' : '检查中…')
+        : (behind ? '有新版' : (s.ok ? '更新于 ' + fmtTime(s.updated_at) : '未更新'));
+      row.classList.toggle('stale', !updating && (!s.ok || behind));
+      row.classList.toggle('busy', !!updating);
+      row.title = [
+        `${s.name} 本地 · ${s.version || '—'}`,
+        `远端 · ${remote || '未知'}`,
+        `上次更新 ${s.updated_at || '—'}`,
+      ].join('\n');
+    }
+
+    /* 启动时联网检查的摘要 */
+    const sc = $('srcCheck');
+    if (sc) {
+      const label = {
+        idle: '启动时自动查新 · 还没检查',
+        checking: '正在联网检查两个源…',
+        'up-to-date': '已是最新 · 两源都对齐',
+        updating: '发现新版 · 正在重建目录…',
+        updated: '已更新到最新',
+        failed: '检查失败 · 继续用本地数据',
+      }[chk.phase] || (chk.message || '启动时自动查新');
+      const parts = [];
+      if (chk.remote_resg) parts.push('ResG ' + chk.remote_resg);
+      if (chk.remote_hexdata) parts.push('Hexdata ' + chk.remote_hexdata.slice(0, 24));
+      const remoteLine = parts.length ? ` · 远端 ${parts.join(' / ')}` : '';
+      const at = chk.checked_at ? ` · ${chk.checked_at}` : '';
+      sc.innerHTML = '';
+      const b = document.createElement('b');
+      b.textContent = label;
+      sc.appendChild(b);
+      const small = document.createElement('span');
+      small.className = 'remote';
+      small.textContent = remoteLine + at;
+      sc.appendChild(small);
+      sc.classList.toggle('ok', chk.phase === 'up-to-date' || chk.phase === 'updated');
+      sc.classList.toggle('warn', chk.phase === 'failed' || chk.phase === 'updating');
+      sc.title = chk.message || '';
     }
 
     /* 启动时的两源自动查新：ResG 版本 / Hexdata build id 与本地目录比对 */

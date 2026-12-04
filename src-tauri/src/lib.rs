@@ -173,14 +173,13 @@ pub fn run() -> Result<()> {
                 .await;
             });
 
-            // 启动时联网检查两个统计源：ResG 版本 / Hexdata build id。
-            // 和本地 catalog.meta 比对，过期就重建目录并热替换内存（立即生效，不用重启）。
-            // 任何一步失败都只记日志、保留旧数据，不阻塞界面。
+            // 启动时完整数据更新：数据包 → 重载目录 → 联网比对两源版本 → 过期则重建。
+            // 每一步都会通知面板刷新状态；失败只记日志、保留旧数据，不阻塞界面。
             {
-                let shared = app.state::<Shared>().inner().clone();
+                let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = tauri::async_runtime::spawn_blocking(move || {
-                        auto_check_sources(&shared);
+                        auto_check_sources(&handle);
                     })
                     .await;
                 });
@@ -660,26 +659,52 @@ fn hero_items(state: tauri::State<'_, Shared>, hero_id: u64) -> Option<serde_jso
     }))
 }
 
-/// 启动时联网检查 ResG / Hexdata 版本，过期则重建目录并热替换内存。
-/// 全程静默：失败只写日志和状态，不影响识别。
-fn auto_check_sources(shared: &Shared) {
-    fn set_check(shared: &Shared, v: serde_json::Value) {
+/// 启动时的完整数据更新流程（顺序执行，全程后台静默）：
+///   1. L2 数据包：拉仓库 raw 上的 catalog.json，sha256 校验后替换磁盘文件
+///   2. 重新从磁盘载入目录到内存（这样 L2 的新数据本次启动就生效，不用重启）
+///   3. 联网比对 ResG / Hexdata 的远端版本与 catalog.meta，过期则重建目录并热替换内存
+/// 任何一步失败都只写日志和状态、保留旧数据，不影响识别和界面。
+fn auto_check_sources(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let shared = app.state::<Shared>().inner().clone();
+
+    fn set_check(app: &tauri::AppHandle, shared: &Shared, v: serde_json::Value) {
         *shared.data_check.lock().unwrap() = v;
+        let _ = app.emit_to("main", "data-progress", ());
+    }
+
+    set_check(app, &shared, serde_json::json!({
+        "phase": "checking", "checked_at": "", "remote_resg": "", "remote_hexdata": "",
+        "stale": false, "message": "正在检查数据包…",
+    }));
+
+    // 1) 数据包热更新（纯 JSON，失败不影响后续）
+    let dir = config::data_dir();
+    dataupdate::auto_check(&dir);
+
+    // 2) 重新载入磁盘目录：L2 刚替换过文件也能本次启动就生效
+    match catalog::Catalog::load(&dir) {
+        Ok(c) => {
+            shared.log(format!("载入目录：patch {} / ResG {} / Hexdata {}", c.meta.patch, c.meta.resg_version, c.meta.hexdata_build));
+            *shared.catalog.lock().unwrap() = Some(Arc::new(c));
+        }
+        Err(e) => shared.log(format!("磁盘目录读取失败（沿用内存数据）：{:#}", e)),
     }
 
     let local = shared.catalog.lock().unwrap().as_ref().map(|c| {
-        (c.meta.resg_version.clone(), c.meta.hexdata_build.clone(), c.meta.generated_at.clone())
+        (c.meta.resg_version.clone(), c.meta.hexdata_build.clone())
     });
-    set_check(shared, serde_json::json!({
+    set_check(app, &shared, serde_json::json!({
         "phase": "checking", "checked_at": "", "remote_resg": "", "remote_hexdata": "",
-        "stale": false, "message": "正在检查两个源…",
+        "stale": false, "message": "正在联网查两个源…",
     }));
 
+    // 3) 轻量拉远端版本
     let (remote_resg, remote_hexdata) = match datasource::remote_stamp() {
         Ok(v) => v,
         Err(e) => {
             log::warn!("两源版本检查失败，继续用本地数据：{:#}", e);
-            set_check(shared, serde_json::json!({
+            set_check(app, &shared, serde_json::json!({
                 "phase": "failed", "checked_at": now_stamp(), "remote_resg": "", "remote_hexdata": "",
                 "stale": false, "message": format!("检查失败：{}，用本地缓存", e),
             }));
@@ -687,9 +712,12 @@ fn auto_check_sources(shared: &Shared) {
         }
     };
 
-    let (local_resg, local_hexdata, local_at) = local.unwrap_or_default();
-    let stale = local_resg != remote_resg || local_hexdata != remote_hexdata;
-    set_check(shared, serde_json::json!({
+    let (local_resg, local_hexdata) = local.unwrap_or_default();
+    // Hexdata 页面偶尔拿不到 build id（改版/超时），空值不能算「有新版本」，
+    // 否则每次启动都会误判 stale 并重复跑一次一分钟的全量重建。
+    let hex_changed = !remote_hexdata.is_empty() && local_hexdata != remote_hexdata;
+    let stale = local_resg != remote_resg || hex_changed;
+    set_check(app, &shared, serde_json::json!({
         "phase": if stale { "updating" } else { "up-to-date" },
         "checked_at": now_stamp(),
         "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
@@ -706,7 +734,10 @@ fn auto_check_sources(shared: &Shared) {
         "两源检查：本地 {} / {} → 远端 {} / {}，开始重建…",
         local_resg, local_hexdata, remote_resg, remote_hexdata
     ));
-    let dir = config::data_dir();
+    {
+        let mut b = shared.data_building.lock().unwrap();
+        *b = true;
+    }
     let st = shared.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let progress = datasource::Progress {
@@ -714,11 +745,12 @@ fn auto_check_sources(shared: &Shared) {
         };
         progress.build(&dir)
     }));
+    *shared.data_building.lock().unwrap() = false;
     match result {
         Ok(Ok(c)) => {
             shared.log(format!("目录已更新：{} 符文 / {} 英雄", c.augments.len(), c.champions.len()));
             *shared.catalog.lock().unwrap() = Some(Arc::new(c));
-            set_check(shared, serde_json::json!({
+            set_check(app, &shared, serde_json::json!({
                 "phase": "updated", "checked_at": now_stamp(),
                 "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
                 "stale": false, "message": "已更新到最新",
@@ -726,7 +758,7 @@ fn auto_check_sources(shared: &Shared) {
         }
         Ok(Err(e)) => {
             shared.log(format!("目录更新失败，继续用本地数据: {:#}", e));
-            set_check(shared, serde_json::json!({
+            set_check(app, &shared, serde_json::json!({
                 "phase": "failed", "checked_at": now_stamp(),
                 "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
                 "stale": true, "message": format!("更新失败：{}", e),
@@ -734,14 +766,13 @@ fn auto_check_sources(shared: &Shared) {
         }
         Err(_) => {
             shared.log("目录更新过程中发生 panic，继续用本地数据".into());
-            set_check(shared, serde_json::json!({
+            set_check(app, &shared, serde_json::json!({
                 "phase": "failed", "checked_at": now_stamp(),
                 "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
                 "stale": true, "message": "更新失败（内部错误）",
             }));
         }
     }
-    let _ = local_at;
 }
 
 /// 给状态面板用的短时间戳（本地时间 hh:mm:ss）

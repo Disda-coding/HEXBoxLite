@@ -945,6 +945,12 @@ select.inp{background-image:none;padding-right:9px;}
 .src-row.stale > em,.src-row.stale > span{color:var(--rust);}
 .src-row.busy .dot{background:var(--mustard);animation:srcpulse 1s ease-in-out infinite;}
 @keyframes srcpulse{50%{opacity:.25;}}
+.src-check{margin-top:7px;padding-top:7px;border-top:1px dashed var(--line);
+  font-size:9.5px;line-height:1.6;color:var(--ink-3);}
+.src-check b{font-weight:600;color:var(--ink-2);}
+.src-check.ok b{color:var(--pine);}
+.src-check.warn b{color:var(--rust);}
+.src-check .remote{font-family:"Cascadia Mono",Consolas,monospace;font-size:9px;color:var(--ink-3);}
 /* 启动时的两源自动查新状态 */
 .src-check{display:flex;align-items:baseline;gap:7px;margin-top:2px;font-size:10px;line-height:1.5;color:var(--ink-3);}
 .src-check .dot{width:6px;height:6px;border-radius:50%;background:#c9c3b8;flex:none;align-self:center;}

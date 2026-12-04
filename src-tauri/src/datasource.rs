@@ -132,7 +132,13 @@ impl<F: Fn(String)> Progress<F> {
             }
             Err(e) => {
                 (self.log)(format!("Hexdata 抓取失败（将仅使用 ResG 数据）: {}", e));
-                hex_build = String::new();
+                // 保留旧目录里的 build id：避免写空后下次启动误判「远端有新版本」
+                // 而反复触发全量重建。评分列虽然掉了，meta 仍如实反映上次成功的版本。
+                hex_build = std::fs::read_to_string(cache_dir.join("catalog.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| v.get("meta").and_then(|m| m.get("hexdata_build")).and_then(|x| x.as_str()).map(str::to_string))
+                    .unwrap_or_default();
                 HashMap::new()
             }
         };
