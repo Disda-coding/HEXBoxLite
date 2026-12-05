@@ -826,12 +826,18 @@ fn hide_hint_visible(state: &Shared) -> bool {
 /// 战斗画面里检测器每帧都吐 0 个卡位，如果直接调 [`hide_hint_visible`]，
 /// 就要每 250ms 对一块 1600×300 的图做一次 OCR —— 比正常识别还贵。
 /// 这里把结果缓存 0.9s：选卡动画期间最多少认几帧，战斗期间只花 1 次/秒。
-fn offer_hint_gate(state: &Shared) -> bool {
+///
+/// `force_fresh` 跳过缓存。**卡位刚消失的头两轮必须传 true**：缓存里存的可能是
+/// 选卡界面还在时的 `true`，用它继续把 `hide_hint_misses` 清零，收窗就被硬生生
+/// 多拖了最多 0.9 秒 —— 这就是「选完海克斯后浮层还挂很久」的一部分来源。
+fn offer_hint_gate(state: &Shared, force_fresh: bool) -> bool {
     {
         let mut e = state.engine.lock().unwrap();
-        if let Some(t) = e.last_hint_check {
-            if t.elapsed() < Duration::from_millis(900) {
-                return e.last_hint_seen;
+        if !force_fresh {
+            if let Some(t) = e.last_hint_check {
+                if t.elapsed() < Duration::from_millis(900) {
+                    return e.last_hint_seen;
+                }
             }
         }
         e.last_hint_check = Some(Instant::now());
@@ -934,7 +940,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     // 以前只判 in_aram_game()，于是整局战斗画面每 250ms 都被三等分裁三块去 OCR
     // （日志里成片「条戮时同到了 / 彈球 / 木动如」），面板看着一直在识别，
     // 实际永远 0 确认、浮层永远不弹 —— 正是「面板在动、游戏里没窗口」的来源。
-    if crops.is_empty() && !custom && !gated_out && in_aram_game() && offer_hint_gate(state) {
+    if crops.is_empty() && !custom && !gated_out && in_aram_game() && offer_hint_gate(state, false) {
         if let Some((rx, ry, rw, rh)) = capture::game_client_rect() {
             let fw = (((rw as f32 / 3.0) * 0.82).round().max(260.0).min(560.0) as i32).min(rw);
             let fh = (((rh as f32) * 0.062).round().max(52.0).min(86.0) as i32).min(rh);
@@ -1000,7 +1006,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         };
         // 用带 0.9s 限流的版本：miss 期间每 300ms 做一次 1600×300 的 OCR 既拖慢
         // 主循环，又会因重抽动画的一帧抖动读不到提示而误累加 hide_hint_misses。
-        let hint = need_close_check && offer_hint_gate(state);
+        let hint = need_close_check && offer_hint_gate(state, miss_count <= 2);
         let snap = crate::picker::snapshot();
         let mut e = state.engine.lock().unwrap();
         e.hide_hint_misses = if hint { 0 } else { e.hide_hint_misses.saturating_add(1) };
@@ -1014,7 +1020,21 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         // 海克斯推荐就没了。连续 miss 拉到 8 轮（~2.4s）且提示也丢了 8 轮才收，
         // 同时满足才收，动画期不会再误伤。
         let pick_done = e.miss_count >= 8 && e.hide_hint_misses >= 8;
+        // 排障：卡位早就没了、提示却一直在，说明这一轮还没结束（或者提示 OCR 读不出来）。
+        // 只在第 8 轮打一条，避免刷屏；这条能直接区分「收窗慢」是卡在轮数还是卡在提示。
+        if !game_left && !pick_done && e.miss_count == 8 && e.overlay_visible {
+            log::info!(
+                "卡位已消失 8 轮，但底部「隐藏海克斯」提示仍在（hint_misses=0）：保留浮层等提示消失"
+            );
+        }
         if game_left || pick_done {
+            if pick_done && !game_left {
+                log::info!(
+                    "本轮海克斯已选完，收窗：连续 {} 轮无卡位 + 提示消失 {} 轮",
+                    e.miss_count,
+                    e.hide_hint_misses
+                );
+            }
             let was_hero = e.hero_mode;
             if e.in_round {
                 e.in_round = false;
@@ -1335,7 +1355,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         && outcome.payload_confidence >= PARTIAL_SLOT_MIN_CONFIDENCE;
     // 精确整名 + 成排卡位已经够硬，这时不必再花一次底部 OCR
     let exact_row = partial_base && exact_single && crops.len() >= 3;
-    let hint_seen = partial_base && !exact_row && offer_hint_gate(state);
+    let hint_seen = partial_base && !exact_row && offer_hint_gate(state, false);
     let partial_ok = exact_row || hint_seen;
     if !gate_passes && !single_ok && !partial_ok {
         let mut e = state.engine.lock().unwrap();
