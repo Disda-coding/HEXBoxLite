@@ -987,9 +987,11 @@
               ? ' · 双重差分'
               : r.delta_source === 'resg-shrunk' ? ' · 收缩' : '';
             const evNote = r.delta_note ? ' · ' + r.delta_note : '';
-            const why = r.hero_delta == null ? ''
-              : r.hero_delta > 0.005 ? `本英雄 +${(r.hero_delta * 100).toFixed(1)}`
-              : r.hero_delta < -0.005 ? `本英雄 −${(Math.abs(r.hero_delta) * 100).toFixed(1)}`
+            // 用未收缩的 hero_delta_raw：它才等于「本英雄 − 基线」，和旁边那个胜率自洽。
+            // hero_delta 是按样本量收缩后的值，只用于打分排序。
+            const why = r.hero_delta_raw == null ? ''
+              : r.hero_delta_raw > 0.005 ? `本英雄 +${(r.hero_delta_raw * 100).toFixed(1)}`
+              : r.hero_delta_raw < -0.005 ? `本英雄 −${(Math.abs(r.hero_delta_raw) * 100).toFixed(1)}`
               : '和平均持平';
             const whyFull = why + evSrc + evNote;
             return (

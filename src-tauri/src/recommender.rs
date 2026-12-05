@@ -23,6 +23,16 @@ pub struct CandidateView {
     /// - `resg-shrunk`：ResG 的英雄内增量（`dl`）再按 n/(n+K) 收缩；`dl` 缺失时
     ///   退化成 `hero_wr − 该符文全网胜率`，基线就不是英雄基线了。
     pub hero_delta: Option<f64>,
+    /// 「本英雄 − 基线」的**未收缩**差值，界面上的 ▲/▼ 用它。
+    ///
+    /// 为什么不能直接显示 `hero_delta`：后者按样本量收缩（`raw × n/(n+K)`），
+    /// 而每张卡的样本量不同，收缩系数就不同。实测德莱文同一轮三张卡：
+    /// 急急小子 3771 局 → 0.19、暴击律动 43361 局 → 0.73、属性叠属性 13236 局 → 0.45，
+    /// 于是「本英雄 47.1% ▼0.9」反推基线 48.0%、「47.9% ▼2.8」反推 50.7%、
+    /// 「52.1% ▲0.2」反推 51.9% —— 同一局里冒出三个基线，而顶栏只有一个 51.7%。
+    /// 收缩值只该用于**打分排序**（低样本不该因极端胜率虚高），展示必须用原始差值。
+    #[serde(default)]
+    pub hero_delta_raw: Option<f64>,
     /// 该英雄的整体胜率（基线），界面用来对照 `hero_wr`
     #[serde(default)]
     pub hero_base: Option<f64>,
@@ -170,6 +180,17 @@ fn hero_baseline(catalog: &Catalog, hero: Option<u64>) -> Option<f64> {
     catalog.champ_by_id.get(&h).map(|&i| catalog.champions[i].wr)
 }
 
+/// 「本英雄 − 基线」的未收缩差值：两个数缺一就没有。
+///
+/// 界面上这三个数（顶栏基线、卡片「本英雄 xx.x%」、箭头）必须自洽，否则用户一减
+/// 就会发现箭头对不上。收缩后的 `hero_delta` 不满足这个要求，见 `hero_delta_raw`。
+fn raw_delta(hero_wr: Option<f64>, base: Option<f64>) -> Option<f64> {
+    match (hero_wr, base) {
+        (Some(w), Some(b)) => Some(w - b),
+        _ => None,
+    }
+}
+
 /// 全局基础分：优先 hexdata 综合评分；否则由胜率线性映射（0.5→50, 0.6→90）
 ///
 /// 只来自官方名单、社区站没统计的条目给中性 50 分：认得出名字，但不假装有结论。
@@ -229,6 +250,7 @@ pub fn rank_all(catalog: &Catalog, hero_id: u64, limit: usize) -> Vec<CandidateV
             hero_wr: ev.hero_wr,
             hero_games: ev.hero_games,
             hero_delta: ev.hero_delta,
+            hero_delta_raw: raw_delta(ev.hero_wr, hero_baseline(catalog, Some(hero_id))),
             hero_base: hero_baseline(catalog, Some(hero_id)),
             matched: true,
             raw_text: String::new(),
@@ -272,6 +294,7 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                     hero_wr: ev.hero_wr,
                     hero_games: ev.hero_games,
                     hero_delta: ev.hero_delta,
+                    hero_delta_raw: raw_delta(ev.hero_wr, hero_baseline(catalog, opts.hero_id)),
                     hero_base: hero_baseline(catalog, opts.hero_id),
                     matched: true,
                     raw_text: String::new(),
@@ -296,6 +319,7 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                 hero_wr: None,
                 hero_games: None,
                 hero_delta: None,
+                hero_delta_raw: None,
                 hero_base: hero_baseline(catalog, opts.hero_id),
                 matched: false,
                 raw_text: String::new(),
