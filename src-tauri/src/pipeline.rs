@@ -1602,32 +1602,38 @@ fn diag3(msg: String) {
     }
 }
 
-/// 实机调参时的客户区高度：2560×1061（2K 无边框窗口，1440 屏去掉标题栏/任务栏）。
+/// 客户区高度落在这个区间时，缩放**恒为 1.0**（沿用 400×88 黄金值）。
 ///
-/// 88px 黄金裁框、190px 标题搜索框、±18px 微调、16px 最小字高，全都是在这个高度上
-/// 扫六档实测出来的，所以等比缩放的**分母必须是 1061，不是 1440**。
-const REF_CLIENT_H: f32 = 1061.0;
+/// 覆盖 2K 屏在各种窗口模式下能拿到的全部客户区高度：1440（全屏独占）、
+/// 1392（无边框+任务栏）、1061（无边框窗口，pipeline 注释里的实机卡面）、
+/// 1080（1080p 全屏 / 2560×1080 超宽）。
+///
+/// 为什么必须整段钉死、而不是只钉 1061：用户正在跑的、识别率很高的那一版
+/// （`e0d980a` 之前）是**写死 400×88 / 190 / ±18 / 16px**，与 rh 完全无关。
+/// 也就是说 400×88 在他实际的 rh 上是**已验证有效**的；任何 scale ≠ 1.0 都会
+/// 改动这份已验证配置，属于拿黄金值去赌一个没实测过的推导值 —— 优先级上不可接受。
+///
+/// 代价：2K 全屏（rh=1440）下 UI 确实比 1061 大 36%，88px 理论上偏小。但这一档
+/// 同样没有实测数据，而「保持与已验证版本逐位一致」的收益远大于「按公式放大」的
+/// 猜测。真要适配 2K 全屏，应先开 `dump_offer_crops` 截一张实机卡面量卡片尺寸，
+/// 再单独给这一档定值，而不是让它落进通用公式。
+const SCALE_ONE_BAND: std::ops::RangeInclusive<i32> = 1000..=1440;
 
-/// 客户区高度落在这个区间时，缩放恒为 1.0（沿用实机黄金值）。
+/// 带外分辨率的等比分母：2K 屏标称高度。
 ///
-/// 为什么需要这条带：2K 用户实际拿到的客户区高度不是一个固定值 —— 无边框窗口 1061、
-/// 全屏 1440、任务栏/标题栏有无都会让它浮动；1080p 全屏是 1080，和 1061 只差 1.8%，
-/// 卡片像素尺寸几乎一样。这两种情况都直接沿用 400×88 最稳。
-///
-/// 反过来，**不能**把 1440 也当成 1.0：1440/1061 = 1.357，2K 全屏下 UI 确实大 36%，
-/// 沿用 88px 会偏小；但也不能按 1440 归一化 —— 那样 1061 的实机配置会被缩到 0.737，
-/// 裁框掉到 295×65，比实测「72px → 1/3 正确」还矮，等于把「第二轮三张全空」请回来。
-const SCALE_ONE_BAND: std::ops::RangeInclusive<i32> = 1000..=1120;
+/// 只影响 [`SCALE_ONE_BAND`] 之外的分辨率（4K 2160 → 1.5、900p → 0.625），
+/// 这些档位本来就没有实测数据，取屏幕标称高度比取 1061 更中性。
+const REF_CLIENT_H: f32 = 1440.0;
 
-/// 分辨率缩放系数：以 **实机调参的客户区高度 2560×1061** 为 1.0。
+/// 分辨率缩放系数：2K / 1080p 恒为 1.0，其余按屏幕高度等比。
 ///
-/// * `client_h` 落在 [`SCALE_ONE_BAND`]（2K 无边框 1061 / 1080p 全屏 1080 / 2560×1080 超宽）
-///   → 恒为 1.0，此前调好的识别链路一个像素都不变。
-/// * 其他高度按 `client_h / 1061` 等比缩放：2K 全屏 1440 → 1.357，4K 2160 → 2.036。
-/// * 拿不到客户区（0 / 负数）→ 1.0，退化为实机黄金值，不瞎猜。
+/// * `client_h` 落在 [`SCALE_ONE_BAND`] → 恒为 1.0，与用户正在跑的已验证版本
+///   **逐位一致**（裁框 400×88、标题搜索框 190、±18px 微调、16px 最小字高）。
+/// * 其他高度按 `client_h / 1440` 等比：4K 2160 → 1.5（600×132），900p → 0.625。
+/// * 拿不到客户区（0 / 负数）→ 1.0，退化为黄金值，不瞎猜。
 ///
 /// 裁框宽高比保持不变，因此 `preprocess` 缩放到 48 高后的模型输入宽度恒为 ~218
-/// （400/88 = 543/119 = 814/179 ≈ 4.55），OCR 会话与预热 arena 对所有分辨率通用。
+/// （400/88 = 600/132 ≈ 4.55），OCR 会话与预热 arena 对所有分辨率通用。
 pub fn resolution_scale(client_h: i32) -> f32 {
     if client_h <= 0 || SCALE_ONE_BAND.contains(&client_h) {
         return 1.0;
@@ -2044,6 +2050,16 @@ pub fn grab_rect_of(src: &RgbImage, x: i32, y: i32, w: u32, h: u32) -> Result<Rg
 pub fn warm_up(app: &tauri::AppHandle) {
     let state = app.state::<Shared>();
     let s = state.settings.lock().unwrap().clone();
+
+    // 0) 记一笔当前分辨率口径：2K 的客户区高度随窗口模式浮动（1061 / 1392 / 1440），
+    // 打出来才能确认缩放有没有落到「恒为 1.0」那条带上，不用靠猜。
+    match capture::game_client_rect() {
+        Some((_, _, rw, rh)) => {
+            let (fw, fh) = offer_crop_size(rh);
+            log::info!("分辨率口径：客户区 {}×{} → scale {:.4} → 裁框 {}×{}", rw, rh, resolution_scale(rh), fw, fh);
+        }
+        None => log::info!("分辨率口径：拿不到游戏窗口（未开游戏/独占全屏），按黄金值 400×88 预热"),
+    }
 
     // 1) 检测器
     if let Some(model) = crate::locator::default_model() {
@@ -2619,28 +2635,24 @@ mod tests {
 
     #[test]
     fn resolution_scale_keeps_2k_exact_and_scales_others() {
-        // 2K 无边框窗口（实机 2560×1061）必须逐位不变：88px 黄金裁框就是在这个高度上
-        // 扫六档调出来的。旧实现按 /1440 归一化，会把它缩到 0.737 → 295×65，
-        // 比实测「72px → 1/3 正确」还矮，等于把「第二轮三张全空」请回来。
-        assert_eq!(resolution_scale(1061), 1.0);
-        assert_eq!(offer_crop_size(1061), (400, 88));
-        assert_eq!((190.0 * resolution_scale(1061)).round() as i32, 190);
-        assert_eq!((18.0 * resolution_scale(1061)).round() as i32, 18);
-        assert_eq!((16.0 * resolution_scale(1061)).round() as usize, 16);
+        // 2K 在**任何窗口模式**下都必须逐位不变：用户正在跑的已验证版本是写死
+        // 400×88 / 190 / ±18 / 16px 的，与 rh 无关，所以这些 rh 上 400×88 都已验证有效。
+        // 任何 scale ≠ 1.0 都会改动这份黄金配置。
+        for rh in [1000, 1061, 1080, 1200, 1392, 1440] {
+            assert_eq!(resolution_scale(rh), 1.0, "rh={rh} 必须恒为 1.0");
+            assert_eq!(offer_crop_size(rh), (400, 88), "rh={rh} 裁框必须是 400×88");
+            assert_eq!((190.0 * resolution_scale(rh)).round() as i32, 190, "rh={rh} 标题搜索框");
+            assert_eq!((18.0 * resolution_scale(rh)).round() as i32, 18, "rh={rh} 微调范围");
+            assert_eq!((16.0 * resolution_scale(rh)).round() as usize, 16, "rh={rh} 最小字高");
+        }
 
-        // 1080p 全屏 / 2560×1080 超宽：客户区高度和 1061 只差 1.8%，沿用 2K 黄金值。
-        assert_eq!(resolution_scale(1080), 1.0);
-        assert_eq!(offer_crop_size(1080), (400, 88));
+        // 带外：4K / 900p 按屏幕标称高度 1440 等比（无实测数据，取中性值）
+        assert_eq!(resolution_scale(2160), 1.5);
+        assert_eq!(offer_crop_size(2160), (600, 132));
+        assert_eq!(resolution_scale(900), 0.625);
+        assert_eq!(offer_crop_size(900), (250, 55));
 
-        // 2K 全屏 1440：UI 确实大 36%，按 1061 等比放大（这一档未经实机验证，见文档）
-        assert_eq!(resolution_scale(1440), 1440.0 / 1061.0);
-        assert_eq!(offer_crop_size(1440), (543, 119));
-
-        // 4K
-        assert_eq!(resolution_scale(2160), 2160.0 / 1061.0);
-        assert_eq!(offer_crop_size(2160), (814, 179));
-
-        // 拿不到客户区高度时退化为实机黄金值，不瞎猜
+        // 拿不到客户区高度时退化为黄金值，不瞎猜
         assert_eq!(resolution_scale(0), 1.0);
         assert_eq!(resolution_scale(-1), 1.0);
         assert_eq!(offer_crop_size(0), (400, 88));
@@ -2651,7 +2663,7 @@ mod tests {
         // 宽高比恒定 → preprocess 缩放到 48 高后的模型输入宽度相同，
         // OCR 会话/预热 arena 对所有分辨率通用。
         let mut widths = vec![];
-        for h in [1061, 1080, 1440, 2160] {
+        for h in [1061, 1080, 1440, 2160, 900] {
             let (fw, fh) = offer_crop_size(h);
             let p = preprocess(&dummy_rgb(fw as u32, fh as u32), None);
             assert_eq!(p.height, crate::preprocess::MODEL_HEIGHT);
