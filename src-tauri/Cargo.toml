@@ -1,6 +1,6 @@
 [package]
 name = "hexlite"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "海克斯大乱斗强化符文推荐助手（屏幕识别 + 数据驱动推荐）"
 
