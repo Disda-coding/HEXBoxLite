@@ -655,8 +655,13 @@ fn offer_band_gate(state: &Shared, force: bool) -> bool {
         Some((xs, y)) if xs.len() >= 3 => (vec![xs], y),
         _ => (vec![gate_centers(3), gate_centers(4)], GATE_ROW_Y),
     };
-    let bw = ((rw as f32 * 0.17).round() as i32).clamp(220, 620).min(rw);
-    let bh = ((rh as f32 * 0.062).round() as i32).clamp(48, 90).min(rh);
+    // clamp 上下限同样按分辨率缩放：1440p 下仍是 220~620 / 48~90，
+    // 1080p 不会因 0.062*1080=67 被 90 的天花板压扁，4K 也不会只采到半行字。
+    let gs = resolution_scale(rh);
+    let bw = ((rw as f32 * 0.17).round() as i32)
+        .clamp((220.0 * gs).round() as i32, (620.0 * gs).round() as i32).min(rw);
+    let bh = ((rh as f32 * 0.062).round() as i32)
+        .clamp((48.0 * gs).round() as i32, (90.0 * gs).round() as i32).min(rh);
     let cy = ry + (rh as f32 * fy).round() as i32;
     let by = (cy - bh / 2).clamp(ry, (ry + rh - bh).max(ry));
     // 整行宽带一次抓完，再在本地切成每张卡那一块。
@@ -942,8 +947,13 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     // 实际永远 0 确认、浮层永远不弹 —— 正是「面板在动、游戏里没窗口」的来源。
     if crops.is_empty() && !custom && !gated_out && in_aram_game() && offer_hint_gate(state, false) {
         if let Some((rx, ry, rw, rh)) = capture::game_client_rect() {
-            let fw = (((rw as f32 / 3.0) * 0.82).round().max(260.0).min(560.0) as i32).min(rw);
-            let fh = (((rh as f32) * 0.062).round().max(52.0).min(86.0) as i32).min(rh);
+            // 1440p 下仍是 260~560 / 52~86；其他分辨率按高度等比缩放，
+            // 与检测器路径 (400×88) 保持同一套口径。
+            let fs = resolution_scale(rh);
+            let fw = (((rw as f32 / 3.0) * 0.82).round()
+                .max(260.0 * fs).min(560.0 * fs) as i32).min(rw);
+            let fh = ((rh as f32 * 0.062).round()
+                .max(52.0 * fs).min(86.0 * fs) as i32).min(rh);
             let cy = (rh as f32 * 0.425).round() as i32;
             for i in 0..3 {
                 let cx = ((rw as f32 * (i as f32 + 0.5) / 3.0).round() as i32).min(rw - fw / 2);
@@ -1592,6 +1602,22 @@ fn diag3(msg: String) {
     }
 }
 
+/// 分辨率缩放系数：以 **1440p 客户区高度** 为 1.0。
+///
+/// 2K（2560×1440）下原样返回 1.0，所以此前在 1440p 上调好的识别链路
+/// （裁框 400×88、标题搜索框 190、±18px 微调、16px 最小字高）一个像素都不变。
+/// 其他分辨率按客户区高度等比缩放：1080p → 0.75，4K → 1.5，
+/// 超宽 2560×1080 → 0.75（UI 按高度 1080 等比居中，缩放同样只跟高度走）。
+///
+/// 裁框宽高比保持不变，因此 `preprocess` 缩放到 48 高后的模型输入宽度也保持不变
+/// （400/88 ≈ 300/66 ≈ 600/132 ≈ 4.55），OCR 会话不需要为新分辨率重建。
+pub fn resolution_scale(client_h: i32) -> f32 {
+    if client_h <= 0 {
+        return 1.0;
+    }
+    (client_h as f32 / 1440.0).clamp(0.6, 2.5)
+}
+
 /// 用卡牌检测器在整屏里找三张卡，返回（三个标题条的裁剪, 三个中心点的屏幕坐标）
 fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(i32, i32)>)>> {
     let Some(model) = crate::locator::default_model() else { return Ok(None) };
@@ -1655,7 +1681,10 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
     //   96px  → 3/3 正确（0.97/0.97/1.00）
     //   104px → 开始混入下方「功能/速度」标签，0.89/0.69/1.00 回落
     // 取 88px：上下各留 8~10px 余量，能吸收检测器 ±1% 卡高的抖动。
-    let (fw, fh) = (400i32, 88i32);
+    // 非 2K 分辨率按客户区高度等比缩放；宽高比恒定，OCR 输入 shape 不变。
+    let scale = resolution_scale(rh);
+    let fw = (400.0 * scale).round().max(200.0) as i32;
+    let fh = (88.0 * scale).round().max(44.0) as i32;
     // 一排卡的标题在同一条基线上：用整排 y 的中位数裁剪，而不是每个点自己的 y。
     // 检测器允许同一行的 y 散布到 ±3% 屏高（1440p 下约 43px），裁框只有 72px 高，
     // 某个点一旦偏高/偏低，那张卡的标题就整块落在框外 —— 实机表现是「一排里
@@ -1671,18 +1700,18 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
     // 裁之前先看大一圈：标题行未必正好落在检测器给的中心上（同一份模型的
     // 盒心会飘 ±1% 卡高，窗口化时还有边框偏差）。在大框里用像素找「最亮的那一行字」，
     // 找到了就按它裁，找不到就还按检测器的中心裁 —— 只在有明确证据时才改。
-    const TALL_H: i32 = 190;
+    let tall_h = (190.0 * scale).round().max(96.0) as i32;
     let mut crops = vec![];
     let mut scr = vec![];
     for (cx, _) in centers.iter() {
         let x = (*cx as i32 - fw / 2).max(0);
-        let ty = (row_y as i32 - TALL_H / 2).max(0);
-        let tall = grab_rect_of(&full, x, ty, fw as u32, TALL_H as u32)?;
+        let ty = (row_y as i32 - tall_h / 2).max(0);
+        let tall = grab_rect_of(&full, x, ty, fw as u32, tall_h as u32)?;
         // expect 是「72px 裁框的顶部」在 tall 图里的位置，不是中心。
         // 旧代码直接传 row_y - ty，最终裁框中心落到 row_y + fh/2，整块下移 36px：
         // 标题被框在上面，OCR 只读到「伤害/功能」标签和下面的描述句。
         let expect = (row_y as i32 - ty - fh / 2).clamp(0, (tall.height as i32 - fh).max(0)) as usize;
-        let off = title_row_offset(&tall, fh as usize, expect);
+        let off = title_row_offset_scaled(&tall, fh as usize, expect, scale);
         let cy = ty + off as i32 + fh / 2;
         let y = (cy - fh / 2).clamp(0, (full.height as i32 - fh).max(0));
         let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
@@ -1704,6 +1733,14 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
 /// 再要求带中心落在检测器 expect 附近 ±18px（检测器实际只飘 ±1% 卡高 ≈ 14px），
 /// 且带高至少 16px。三者全满足才改，否则原样返回。
 pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
+    title_row_offset_scaled(img, win_h, expect, 1.0)
+}
+
+/// 同 [`title_row_offset`]，但字高/位移的门限按分辨率缩放。
+///
+/// 2K 调用时 `scale=1.0`，与原实现逐位一致；1080p（0.75）下 16px 字高门限
+/// 降到 12px、±18px 微调降到 ±14px，才不会把小一号的标题当成正文丢掉。
+pub fn title_row_offset_scaled(img: &RgbImage, win_h: usize, expect: usize, scale: f32) -> usize {
     let h = img.height as usize;
     let w = img.width as usize;
     if w == 0 || h <= win_h {
@@ -1750,14 +1787,14 @@ pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
     //      这时不能再赌「原地不动」：整块裁在标题下沿，OCR 只读到「[s：中」这种残字，
     //      表现为「第二轮三张全空」。标题是整卡字号最大的一行，用带高挑它是对的；
     //      描述段虽然字多但字**小**，带高只有标题的一半。
-    const MAX_SHIFT: i32 = 18;
-    const MIN_TITLE_H: usize = 16;
+    let max_shift = (18.0 * scale).round().max(8.0) as i32;
+    let min_title_h = ((16.0 * scale).round() as usize).max(8);
     let want_c = expect + win_h / 2;
     let mut near: Option<(usize, i32)> = None; // (top, dist)
     let mut tallest: Option<(usize, usize)> = None; // (top, band_h)
     for (s, e) in bands {
         let bh = e - s;
-        if bh < MIN_TITLE_H {
+        if bh < min_title_h {
             continue;
         }
         let centre = (s + e) / 2;
@@ -1765,7 +1802,7 @@ pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
         // 窗口顶部：让带中心落在窗口中心（标题带通常 40~50px，窗口 72px，能包住）。
         // 用带中心而非带起始行算，否则带顶在 40 时会返回 4，标题反而出框。
         let top = centre.saturating_sub(win_h / 2).min(h - win_h);
-        if dist <= MAX_SHIFT && near.map(|(t, d)| dist < d || (dist == d && t > top)).unwrap_or(true) {
+        if dist <= max_shift && near.map(|(t, d)| dist < d || (dist == d && t > top)).unwrap_or(true) {
             near = Some((top, dist));
         }
         if tallest.map(|(_, b)| bh > b).unwrap_or(true) {
@@ -1778,7 +1815,7 @@ pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
     // 没有任何带落在检测器附近：只有在「最高一带确实明显高于最低门槛」时才改，
     // 否则（整卡一片糊）保持原位，交给换位重读。
     match tallest {
-        Some((top, bh)) if bh >= MIN_TITLE_H + 4 => top,
+        Some((top, bh)) if bh >= min_title_h + (4.0 * scale).round().max(2.0) as usize => top,
         _ => expect,
     }
 }
@@ -2542,6 +2579,60 @@ fn chrono_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_scale_keeps_2k_exact_and_scales_others() {
+        // 2K 必须逐位不变：此前所有裁框/判据都是按 1440p 调出来的，
+        // scale 只要不是精确 1.0，就会改变已有识别结果。
+        assert_eq!(resolution_scale(1440), 1.0);
+        assert_eq!((400.0 * resolution_scale(1440)).round() as i32, 400);
+        assert_eq!((88.0 * resolution_scale(1440)).round() as i32, 88);
+        assert_eq!((190.0 * resolution_scale(1440)).round() as i32, 190);
+        assert_eq!((18.0 * resolution_scale(1440)).round() as i32, 18);
+        assert_eq!((16.0 * resolution_scale(1440)).round() as usize, 16);
+
+        // 1K（1080p / 2560×1080 超宽都按高度走）
+        assert_eq!(resolution_scale(1080), 0.75);
+        assert_eq!((400.0 * resolution_scale(1080)).round() as i32, 300);
+        assert_eq!((88.0 * resolution_scale(1080)).round() as i32, 66);
+        // 4K
+        assert_eq!(resolution_scale(2160), 1.5);
+        assert_eq!((400.0 * resolution_scale(2160)).round() as i32, 600);
+        assert_eq!((88.0 * resolution_scale(2160)).round() as i32, 132);
+        // 拿不到客户区高度时退化为 2K，不瞎猜
+        assert_eq!(resolution_scale(0), 1.0);
+    }
+
+    #[test]
+    fn crop_aspect_ratio_stays_constant_across_resolutions() {
+        // 宽高比恒定 → preprocess 缩放到 48 高后的模型输入宽度相同，
+        // OCR 会话/预热 arena 对所有分辨率通用。
+        let mut widths = vec![];
+        for h in [1080, 1440, 2160] {
+            let s = resolution_scale(h);
+            let fw = (400.0 * s).round() as u32;
+            let fh = (88.0 * s).round() as u32;
+            let p = preprocess(&dummy_rgb(fw, fh), None);
+            assert_eq!(p.height, crate::preprocess::MODEL_HEIGHT);
+            widths.push(p.width);
+        }
+        assert!(widths.iter().all(|w| *w == widths[0]), "不同分辨率的 OCR 输入宽度应一致: {:?}", widths);
+    }
+
+    #[test]
+    fn title_row_offset_scaled_matches_small_text_on_1080p() {
+        // 1080p 标题字高约为 2K 的 0.75：12px 带在 scale=1 下会被 16px 门槛丢掉，
+        // scale=0.75 时应能认出来并把裁框拉过去。
+        let img = card_with_text(30, 12, 300, 143);
+        let win = 66usize;
+        let expect = 0usize; // 检测器给的盒心明显偏高
+        let got = title_row_offset_scaled(&img, win, expect, 0.75);
+        let centre = got + win / 2;
+        assert!((centre as i32 - 36).abs() <= 3, "1080p 小字标题应被识别，实际框中心 {centre}");
+        // 同一张图按 2K 口径（16px 门槛）不会被误判为标题
+        let got_2k = title_row_offset_scaled(&img, 88, 0, 1.0);
+        assert_eq!(got_2k, 0, "12px 带在 2K 门槛下应被忽略");
+    }
 
     /// 预热用的假图必须和真实裁剪同尺寸：OCR 输入是 [-1,3,48,-1]，宽度不同
     /// 落到的 arena / memory pattern 也不同，尺寸对不上预热就白做了。
