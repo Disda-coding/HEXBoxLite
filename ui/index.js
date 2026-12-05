@@ -1045,10 +1045,15 @@
               : dd < -0.05 ? `本英雄 −${Math.abs(dd).toFixed(1)}`
               : '和平均持平';
             const whyFull = why + evSrc + evNote;
+            // 浮窗是鼠标穿透的（收不到 hover），所有详细口径只能在这里给 —— 控制台
+            // 能碰鼠标。本英雄 / 全网分开标，别再让人把全网当成"我带它的胜率"。
+            const wrFull = r.hero_wr != null
+              ? `本英雄 ${pct(r.hero_wr)} · 全网 ${pct(r.wr)}`
+              : `全网 ${pct(r.wr)}`;
             return (
               `<div class="pk${i < 3 ? ' top' : ''}">` +
               `<div class="rk ${cls}">${String(i + 1).padStart(2, '0')}</div>` +
-              `<div class="nm">${esc(r.name)}<i>${esc(qName(r.quality))} · ${pct(r.hero_wr != null ? r.hero_wr : r.wr)} · ${esc(whyFull)}</i></div>` +
+              `<div class="nm">${esc(r.name)}<i>${esc(qName(r.quality))} · ${wrFull} · ${esc(whyFull)}</i></div>` +
               `<div class="sc">${r.score.toFixed(1)}</div>` +
               `<div class="tg ${tg}">${esc(r.label)}</div>` +
               `</div>`

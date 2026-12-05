@@ -96,33 +96,30 @@
     // 也不能用 hero_delta：它按样本量收缩（raw × n/(n+16000)），每张卡样本量不同
     // → 收缩系数不同 → 同一局里会反推出三个不同的基线（实测德莱文 0.19 / 0.73 /
     // 0.45 → 反推 48.0% / 50.7% / 51.9%，而顶栏只有一个 51.7%）。收缩值只用于
-    // 打分排序，鼠标悬停箭头能看到。
+    // 打分排序。浮窗是鼠标穿透的，收不到任何鼠标事件，所以这里的信息只能用
+    // aria-label 承载（读屏工具可读），人眼看不到 —— 详细数字放在控制台。
     const shown = (v) => Math.round(v * 1000) / 10; // 0.5210 → 52.1
     const d = (c.hero_wr != null && heroBase != null)
       ? shown(c.hero_wr) - shown(heroBase)
       : (c.hero_delta_raw == null ? null : c.hero_delta_raw * 100);
+    // 这一行只放两个胜率：**本英雄**（大数字）+ 顶栏的**基线**，箭头就是两者之差。
+    // 认不出英雄、或该英雄没有这个符文的统计时退回全网胜率，此时没有箭头。
+    const hasHero = c.hero_wr != null;
+    const bigVal = hasHero ? c.hero_wr : c.wr;
+    const tail = hasHero ? games(c.hero_games) : games(c.games);
     const shrunk = c.hero_delta;
     const z = c.hero_delta_z;
     // |z| < 2：这个差值和「没有差别」在统计上区分不开（属性叠属性 +0.4 只有 1.0 倍
     // 标准误），用红绿箭头暗示方向是骗人，改灰色「≈」。数值仍然显示，只是不给方向。
     const flat = z != null && Math.abs(z) < 2;
-    const tip = shrunk == null ? ''
-      : `打分用收缩值 ${shrunk >= 0 ? '+' : '−'}${Math.abs(shrunk * 100).toFixed(1)}（${c.delta_source || '—'}${c.delta_note ? ' · ' + c.delta_note : ''}）`
-        + (z == null ? '' : ` · 差值仅 ${Math.abs(z).toFixed(1)} 倍标准误${flat ? '，统计上与基线无差别' : ''}`);
+    const tip = (hasHero ? '' : '该英雄没有这个符文的统计 · ')
+      + `本英雄 ${pct(bigVal)}${hasHero ? `（${games(c.hero_games)}）` : ''} · 全网 ${pct(c.wr)}（${games(c.games)}）`
+      + (shrunk == null ? ''
+        : ` · 打分用收缩值 ${shrunk >= 0 ? '+' : '−'}${Math.abs(shrunk * 100).toFixed(1)}（${c.delta_source || '—'}${c.delta_note ? ' · ' + c.delta_note : ''}）`)
+      + (z == null ? '' : ` · 差值 ${Math.abs(z).toFixed(1)} 倍标准误${flat ? '，统计上与基线无差别' : ''}`);
     const dTag = d == null ? ''
-      : flat ? `<i class="flat" title="${esc(tip)}">≈${Math.abs(d).toFixed(1)}</i>`
-        : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(tip)}">${d >= 0 ? '▲' : '▼'}${Math.abs(d).toFixed(1)}</i>`;
-    // 这一行只放两个数：**本英雄**胜率（大数字）+ 相对基线的箭头。
-    // 顶栏有「基线 xx.x%」，于是屏幕上就是「基线 51.7% → 本英雄 52.1% = ▲0.4」，
-    // 正是用户要的心算关系。全网胜率挪进悬停提示 —— 基线 / 本英雄 / 全网三个胜率
-    // 同屏必然误读（用户已经两次把大数字当成"这个符文在我身上的胜率"）。
-    // 认不出英雄、或该英雄没有这个符文的统计时退回全网胜率，此时没有箭头。
-    const hasHero = c.hero_wr != null;
-    const bigVal = hasHero ? c.hero_wr : c.wr;
-    const bigTip = hasHero
-      ? `本英雄 ${pct(c.hero_wr)}（${games(c.hero_games)}）· 全网 ${pct(c.wr)}（${games(c.games)}）`
-      : `全网 ${pct(c.wr)}（${games(c.games)}）· 该英雄没有这个符文的统计`;
-    const tail = hasHero ? games(c.hero_games) : games(c.games);
+      : flat ? `<i class="flat" aria-label="${esc(tip)}">≈${Math.abs(d).toFixed(1)}</i>`
+        : `<i class="${d >= 0 ? 'hi' : 'lo'}" aria-label="${esc(tip)}">${d >= 0 ? '▲' : '▼'}${Math.abs(d).toFixed(1)}</i>`;
 
     return `<article class="tk ${rankCls}">
       <div class="rk">${rankTxt}</div>
@@ -134,7 +131,7 @@
         <span class="num">${whole}<small>.${frac}</small></span>
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
-      <div class="rw"><span title="${esc(bigTip)}">${hasHero ? '本英雄' : '全网'}</span> <b>${pct(bigVal)}</b>${dTag}<span class="gm">${tail}</span></div>
+      <div class="rw"><span>${hasHero ? '本英雄' : '全网'}</span> <b>${pct(bigVal)}</b>${dTag}<span class="gm">${tail}</span></div>
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }
