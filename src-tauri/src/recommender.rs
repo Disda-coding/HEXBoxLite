@@ -55,6 +55,10 @@ pub struct ItemView {
 pub struct Recommendation {
     pub hero_id: Option<u64>,
     pub hero_name: String,
+    /// 该英雄的整体胜率（基线）。浮窗顶栏显示它，用户才能核对卡上的 ▲/▼ ——
+    /// 箭头比的是「本英雄带这个符文 vs 英雄基线」，不是 vs 50%，也不是 vs 全网胜率。
+    #[serde(default)]
+    pub hero_base: Option<f64>,
     pub stage: u32,
     pub round: u32,
     pub candidates: Vec<CandidateView>,
@@ -326,6 +330,7 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
     Recommendation {
         hero_id: opts.hero_id,
         hero_name: opts.hero_id.map(|h| catalog.champion_name(h)).unwrap_or_default(),
+        hero_base: hero_baseline(catalog, opts.hero_id),
         stage: opts.stage,
         round: opts.round,
         candidates: cands,

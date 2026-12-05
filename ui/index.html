@@ -622,7 +622,11 @@ table.book .c-no{width:46px;}
 table.book .c-q{width:70px;}
 table.book .c-hex{width:104px;}
 table.book .c-glb{width:104px;}
-table.book .c-hero{width:136px;}
+table.book .c-hero{width:150px;}
+table.book th small{
+  margin-left:5px;font-size:10px;font-weight:400;letter-spacing:.02em;
+  color:var(--text-3);font-family:var(--mono);text-transform:none;
+}
 table.book .c-g{width:104px;}
 td.num{font-family:var(--mono);font-size:12px;font-weight:600;}
 td.dim{color:var(--text-3);}
@@ -1196,7 +1200,7 @@ table.book.only-resg th:nth-child(4),table.book.only-resg td:nth-child(4){displa
                 <th class="c-q">品质</th>
                 <th class="c-hex">Hexdata</th>
                 <th class="c-glb">全局胜率</th>
-                <th class="c-hero">本英雄</th>
+                <th class="c-hero" id="thHero">本英雄</th>
                 <th class="c-g">场次</th>
               </tr>
             </thead>

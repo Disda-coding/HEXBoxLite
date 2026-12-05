@@ -882,7 +882,7 @@
       av.onerror = () => { av.style.visibility = 'hidden'; };
     }
     $('headHeroName').textContent = h.name || '';
-    $('headHeroMeta').textContent = [h.tier, h.wr != null ? `全局胜率 ${pct(h.wr)}` : '']
+    $('headHeroMeta').textContent = [h.tier, h.wr != null ? `基线 ${pct(h.wr)}` : '']
       .filter(Boolean).join(' · ');
     if (art.getAttribute('data-alias') !== h.alias) {
       art.setAttribute('data-alias', h.alias);
@@ -913,8 +913,14 @@
     const h = bookData.hero || {};
     setHeadHero(h);
     $('bookHero').textContent = h.name || '未知';
+    // 「本英雄」列的 ▲/▼ 比的是**这个英雄自己的基线**（hero.wr），不是 50%。
+    // 基线不显示出来的话，51% 配绿色 ▼ 看起来就像 bug（德莱文基线 51.7%，
+    // 小蜜蜂 50.5% → 确实 −1.1%）。所以表头和报头都把基线写出来。
+    const baseTxt = h.wr != null ? pct(h.wr) : '—';
     $('bookMeta').textContent =
-      `${h.title || ''} · 全局胜率 ${pct(h.wr)} · 覆盖 ${bookData.augment_count || 0} 个符文 · 共 ${fmtN(bookData.total_games)} 场`;
+      `${h.title || ''} · 基线胜率 ${baseTxt} · 覆盖 ${bookData.augment_count || 0} 个符文 · 共 ${fmtN(bookData.total_games)} 场`;
+    const thHero = $('thHero');
+    if (thHero) thHero.innerHTML = `本英雄 <small>基线 ${esc(baseTxt)}</small>`;
 
     const isPick = bookSrc === 'pick';
     pick.hidden = !isPick;

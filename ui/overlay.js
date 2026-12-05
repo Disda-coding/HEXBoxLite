@@ -88,15 +88,19 @@
     const suspect = lowMatch ? '<span class="q suspect">疑似</span>' : '';
     // ResG 全网胜率 + 该英雄的净贡献（正红负绿，和 ResG 站一致）
     //
-    // 方向用 ▲/▼ 而不是 +/-：绿色配「+」会让人以为是「胜率 − 基线」，
-    // 而这个数**不是**那个差值 —— 它是精修模型扣掉英雄自身强度后的净贡献
-    // （或 ResG 的英雄内增量再按样本收缩），所以胜率高于基线时它照样可以是负的。
-    // 右边的「本英雄 xx.x%」才是和它配对的胜率，用户可以自己对照。
+    // 这一行有两个不同口径的数，标清楚否则一定会误读：
+    //   大数字 = 该符文**全网**胜率（所有英雄一起算）
+    //   ▲/▼   = **本英雄**带这个符文 vs 这个英雄自己的基线（顶栏有「基线 xx.x%」）
+    // 所以「全网胜率比隔壁低却是红色」是正常的：那个符文在这个英雄身上远高于基线。
+    // 方向用 ▲/▼ 而不是 +/-：绿色配「+」会被当成「胜率 − 基线」，而它不是那个差值。
     const d = c.hero_delta;
-    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(c.delta_source || '')}">${d >= 0 ? '▲' : '▼'}${Math.abs(d * 100).toFixed(1)}</i>`;
+    // 精修模型口径（伤害类型加权 + 双重差分 + 收缩）已经扣掉英雄自身强度，
+    // 和「本英雄 − 基线」不是同一个量，前面加个「净」字区分。
+    const net = c.delta_source === 'hexbox-matchup' ? '净' : '';
+    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(c.delta_source || '')}">${net}${d >= 0 ? '▲' : '▼'}${Math.abs(d * 100).toFixed(1)}</i>`;
     const heroWr = c.hero_wr == null ? '' : `本英雄 ${pct(c.hero_wr)}`;
     // 这一行可用宽度只有 ~289px（360px 卡 − 内边距 − 39px 缩进），量过预算：
-    // 「ResG 51.2%」+「▲0.4」+「本英雄 52.1% · 8.6 万局」约 360px 会撑破。
+    // 「全网 51.8%」+「▲0.4」+「本英雄 52.1% · 8.6 万局」会撑破。
     // 所以有本英雄胜率时优先放它（它才是和 delta 配对的数），局数退让；
     // 没有本英雄数据时（base-only）仍显示局数。完整局数在控制台面板里一直都在。
     const tail = heroWr || games(c.games);
@@ -111,7 +115,7 @@
         <span class="num">${whole}<small>.${frac}</small></span>
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
-      <div class="rw">ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${tail}</span></div>
+      <div class="rw">全网 <b>${pct(c.wr)}</b>${dTag}<span class="gm">${tail}</span></div>
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }
@@ -158,6 +162,9 @@
     const cands = rec.candidates.slice().sort((a, b) => a.slot - b.slot);
     head.innerHTML =
       `<b>${esc(rec.hero_name || '英雄未知')}</b>` +
+      // 基线：卡上的 ▲/▼ 就是跟它比的。不写出来的话「51% 配绿色 ▼」看起来像 bug
+      // （德莱文基线 51.7%，小蜜蜂本英雄 50.5% → 确实 −1.1%）。
+      (rec.hero_base == null ? '' : `<i>基线 ${pct(rec.hero_base)}</i>`) +
       `<i>第 ${rec.round || 1} 轮</i>` +
       `<i>${esc(rec.patch || '')}</i>` +
       `<i>${rec.elapsed_ms ? rec.elapsed_ms.toFixed(0) + 'ms' : ''}</i>`;
