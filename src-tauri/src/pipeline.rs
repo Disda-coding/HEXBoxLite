@@ -7,6 +7,7 @@ use crate::preprocess::preprocess;
 use crate::recommender::{self, Recommendation};
 use crate::Shared;
 use anyhow::Result;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
@@ -386,11 +387,14 @@ pub fn sync_gear(app: &tauri::AppHandle) {
         return;
     };
     ensure_hero_items(app, h);
-    if push_gear(app, h) {
+    let updated = push_gear(app, h);
+    if updated {
         log::info!("出装窗已更新: 英雄 #{}（来源 {} 阶段 {:?}）", h, source, phase);
+        // 先让 WebView 把内容画出来再显示窗口，否则会先闪一下纯黑底。
+        // 只有内容真的变了才需要等；旧版每 500ms 一轮无条件睡 120ms，
+        // 而且和 tick 串在同一个 blocking 任务里，直接把下一轮识别推迟 120ms。
+        std::thread::sleep(Duration::from_millis(120));
     }
-    // 先让 WebView 把内容画出来再显示窗口，否则会先闪一下纯黑底
-    std::thread::sleep(Duration::from_millis(120));
     // 右上角定位需要游戏客户区宽度；拿不到游戏窗口（全屏切换的瞬间）就先用设置里的分辨率
     let (ox, oy, gw, gs) = match capture::game_client_rect() {
         Some((x, y, w, h)) if (w as f64 / h as f64 - 16.0 / 9.0).abs() < 0.05 => {
@@ -436,9 +440,14 @@ struct Crop {
     std: f32,
     /// 亮金色像素占比（符文名的字色）
     gold: f32,
+    /// 内容签名（每 4 像素采样的 FNV 哈希），在 analyze 里顺带算出，避免每帧再扫一遍
+    sig: u64,
 }
 
-fn analyze(img: &RgbImage) -> Crop {
+/// 按值接收裁剪图：调用方拿到的 `capture_rect` / `grab_rect_of` 结果都是新图，
+/// 没人再用原值，直接移进来即可。旧版按 `&RgbImage` 接收再 `clone()`，
+/// 每帧多复制 3~4 张 400×72 的图（约 350KB），纯浪费。
+fn analyze(img: RgbImage) -> Crop {
     let n = (img.width * img.height) as usize;
     let mut sum = 0f32;
     let mut sq = 0f32;
@@ -457,7 +466,24 @@ fn analyze(img: &RgbImage) -> Crop {
     }
     let mean = sum / n as f32;
     let var = (sq / n as f32 - mean * mean).max(0.0);
-    Crop { img: img.clone(), mean, std: var.sqrt(), gold: gold as f32 / n as f32 }
+    let sig = crop_signature(&img);
+    Crop { img, mean, std: var.sqrt(), gold: gold as f32 / n as f32, sig }
+}
+
+/// 单张裁剪图的内容签名：每 4 像素采一个点的灰度做 FNV-1a。
+fn crop_signature(img: &RgbImage) -> u64 {
+    let (w, hgt) = (img.width as usize, img.height as usize);
+    let mut h: u64 = 0xcbf29ce484222325;
+    for y in (0..hgt).step_by(4) {
+        for x in (0..w).step_by(4) {
+            let i = (y * w + x) * 3;
+            let p = &img.data[i..i + 3];
+            let v = ((p[0] as u64 * 299 + p[1] as u64 * 587 + p[2] as u64 * 114) / 1000) as u64;
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
 }
 
 /// 判定失败时把三张裁剪图 + 整屏存到 debug 目录。
@@ -594,7 +620,7 @@ fn offer_band_gate(state: &Shared, force: bool) -> bool {
         let cx = (rw as f32 * fx).round() as i32;
         let x = (cx - bw / 2).clamp(0, (rw - bw).max(0));
         let Ok(img) = grab_rect_of(&band, x, 0, bw as u32, bh as u32) else { continue };
-        let c = analyze(&img);
+        let c = analyze(img);
         if c.std > 8.0 && c.gold > 0.002 && c.gold < 0.5 {
             hits += 1;
         }
@@ -609,20 +635,12 @@ fn offer_band_gate(state: &Shared, force: bool) -> bool {
     like
 }
 
+/// 整组裁剪图的签名：把每张自己的 `sig` 混合起来（analyze 已算好，不再扫像素）
 fn signature(crops: &[Crop]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for c in crops {
-        let w = c.img.width as usize;
-        let hgt = c.img.height as usize;
-        for y in (0..hgt).step_by(4) {
-            for x in (0..w).step_by(4) {
-                let i = (y * w + x) * 3;
-                let p = &c.img.data[i..i + 3];
-                let v = ((p[0] as u64 * 299 + p[1] as u64 * 587 + p[2] as u64 * 114) / 1000) as u64;
-                h ^= v;
-                h = h.wrapping_mul(0x100000001b3);
-            }
-        }
+        h ^= c.sig;
+        h = h.wrapping_mul(0x100000001b3);
     }
     h
 }
@@ -750,9 +768,17 @@ fn offer_hint_gate(state: &Shared) -> bool {
 }
 
 /// 选人浮层已在后台轮询 LCU；借它的结果判断当前是否真的在大乱斗对局里。
+///
+/// 模式名不能只认「大乱斗」：实机 LCU 的 gameflow 里 mode 字段是内部名 `KIWI`
+/// （日志「选人助手：阶段 InProgress，模式 KIWI」），旧判断永远为 false，
+/// 导致检测器漏检时的三等分兜底从未生效过。
 fn in_aram_game() -> bool {
     let p = crate::picker::snapshot();
-    p.phase == "InProgress" && (p.mode == "大乱斗" || p.mode == "极地大乱斗")
+    if p.phase != "InProgress" {
+        return false;
+    }
+    let m = p.mode.as_str();
+    m == "大乱斗" || m == "极地大乱斗" || m.eq_ignore_ascii_case("KIWI") || m.eq_ignore_ascii_case("ARAM")
 }
 
 /// 只认出一个卡名时，必须达到这个置信度才允许上屏。
@@ -818,7 +844,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         let rects = s.augment_rects();
         for r in &rects {
             match capture::capture_rect(ax + r.x, ay + r.y, r.width, r.height) {
-                Ok(img) => crops.push(analyze(&img)),
+                Ok(img) => crops.push(analyze(img)),
                 Err(err) => {
                     let mut e = state.engine.lock().unwrap();
                     e.status = format!("截图失败: {}", err);
@@ -842,7 +868,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             for i in 0..3 {
                 let cx = ((rw as f32 * (i as f32 + 0.5) / 3.0).round() as i32).min(rw - fw / 2);
                 if let Ok(img) = capture::capture_rect(rx + cx - fw / 2, ry + cy - fh / 2, fw, fh) {
-                    crops.push(analyze(&img));
+                    crops.push(analyze(img));
                 }
             }
             if !crops.is_empty() {
@@ -1018,13 +1044,52 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             }
         }
         let engine = ocr_guard.as_mut().unwrap();
+        // CTC 目录打分索引：按字典 + 目录编码一次；目录或引擎换了就重建
+        let need_rebuild = {
+            let g = state.ctc.lock().unwrap();
+            g.as_ref().map(|e| e.entries.len() != cat.augments.len()).unwrap_or(true)
+        };
+        if need_rebuild {
+            let t0 = Instant::now();
+            let enc = crate::ctc::CatalogEncoder::build(&engine.keys(), &cat);
+            log::info!("CTC 目录索引已重建：{} 条候选 / {}ms", enc.entries.len(), t0.elapsed().as_millis());
+            *state.ctc.lock().unwrap() = Some(Arc::new(enc));
+        }
+        let ctc_enc = state.ctc.lock().unwrap().clone();
+        let mut ctc_ms_total = 0f64;
         for c in &crops {
             let p = preprocess(&c.img, None);
             match engine.recognize(&p) {
                 Ok(r) => {
                     ocr_ms += r.elapsed_ms;
                     let text = r.text.trim().to_string();
-                    let m = if plausible_text(&text) { match_augment(&text, r.confidence, &cat, s.match_cutoff) } else { None };
+                    // 两路匹配取高分：CTC 目录打分直接用逐帧概率，不依赖逐字解码；
+                    // 旧的字符串模糊匹配作兜底（别名表白名单等仍只有它有）。
+                    let fuzzy = if plausible_text(&text) {
+                        match_augment(&text, r.confidence, &cat, s.match_cutoff)
+                    } else {
+                        None
+                    };
+                    let ctc_hit = ctc_enc.as_ref().and_then(|enc| {
+                        let t0 = Instant::now();
+                        let m = enc.score(&r.logp, r.classes, CTC_MIN_LL);
+                        ctc_ms_total += t0.elapsed().as_secs_f64() * 1000.0;
+                        m
+                    });
+                    let (m, via_ctc) = match (ctc_hit, fuzzy) {
+                        (Some(c), Some(f)) if c.score >= f.score => (Some(to_match_result(c, &text, r.confidence)), true),
+                        (_, Some(f)) => (Some(f), false),
+                        (Some(c), None) => (Some(to_match_result(c, &text, r.confidence)), true),
+                        (None, None) => (None, false),
+                    };
+                    if via_ctc {
+                        log::debug!(
+                            "CTC 命中「{}」{:.0} 分，逐字解码为「{}」",
+                            m.as_ref().map(|m| cat.augments[m.augment_index].name.clone()).unwrap_or_default(),
+                            m.as_ref().map(|m| m.score).unwrap_or(0.0),
+                            text
+                        );
+                    }
                     raws.push((text, m.as_ref().map(|m| m.score).unwrap_or(0.0)));
                     obs.push(crate::stability::Observation::new(
                         m.as_ref().map(|m| m.augment_index),
@@ -1037,6 +1102,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                     obs.push(crate::stability::Observation::none());
                 }
             }
+        }
+        if ctc_ms_total > 0.0 {
+            log::debug!("CTC 打分 {}ms", ctc_ms_total as i64);
         }
     }
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1244,18 +1312,25 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                 merged
             } else if e.pending_triple.as_ref() == Some(&slots) {
                 e.pending_triple_frames = e.pending_triple_frames.saturating_add(1);
-                if e.pending_triple_frames >= 3 {
+                // 刷新后新组合的替换门槛：三槽全部认出的「整行」两帧一致即替换（对齐竞品
+                // pending_new_frame_confirmation_1_of_2），有槽位没认出的 partial 帧仍要三帧。
+                // 旧规则一律 3 帧 × 150ms 轮询 = 刷新后至少 450ms 才换推荐，这正是用户
+                // 感觉「刷新完海克斯要等比较久」的主因；整行两帧本身已经是强证据。
+                let full_row = slots.iter().all(|s| s.is_some());
+                let need = if full_row { 2 } else { 3 };
+                if e.pending_triple_frames >= need {
                     e.pending_triple = None;
                     e.pending_triple_frames = 0;
                     slots
                 } else {
-                    e.status = format!("刷新中 · 新组合待确认 {}/3", e.pending_triple_frames);
+                    e.status = format!("刷新中 · 新组合待确认 {}/{need}", e.pending_triple_frames);
                     return None;
                 }
             } else {
                 e.pending_triple = Some(slots.clone());
                 e.pending_triple_frames = 1;
-                e.status = "刷新中 · 新组合待确认 1/3".into();
+                let need = if slots.iter().all(|s| s.is_some()) { 2 } else { 3 };
+                e.status = format!("刷新中 · 新组合待确认 1/{need}");
                 return None;
             }
         }
@@ -1438,7 +1513,16 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
         ));
         return Ok(None);
     };
-    let (fw, fh) = (400i32, 72i32);
+    // 裁框尺寸：实测 2560×1061 真实卡面，72px 高会把标题压扁，PP-OCR 切行失败：
+    // 「升级：中娅」读成「[a升中」，「练腿日」读成「c练腿日」，三张卡里两张报废
+    // （这就是「第二轮三个空」的根因）。扫 64/72/80/88/96/104 六档：
+    //   72px  → 1/3 正确
+    //   80px  → 3/3 正确（0.96/0.98/1.00）
+    //   88px  → 3/3 正确（0.99/0.98/1.00）★ 留白最均衡
+    //   96px  → 3/3 正确（0.97/0.97/1.00）
+    //   104px → 开始混入下方「功能/速度」标签，0.89/0.69/1.00 回落
+    // 取 88px：上下各留 8~10px 余量，能吸收检测器 ±1% 卡高的抖动。
+    let (fw, fh) = (400i32, 88i32);
     // 一排卡的标题在同一条基线上：用整排 y 的中位数裁剪，而不是每个点自己的 y。
     // 检测器允许同一行的 y 散布到 ±3% 屏高（1440p 下约 43px），裁框只有 72px 高，
     // 某个点一旦偏高/偏低，那张卡的标题就整块落在框外 —— 实机表现是「一排里
@@ -1469,7 +1553,7 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
         let cy = ty + off as i32 + fh / 2;
         let y = (cy - fh / 2).clamp(0, (full.height as i32 - fh).max(0));
         let img = grab_rect_of(&full, x, y, fw as u32, fh as u32)?;
-        crops.push(analyze(&img));
+        crops.push(analyze(img));
         scr.push((rx + *cx as i32, ry + cy));
     }
     Ok(Some((crops, scr)))
@@ -1525,11 +1609,19 @@ pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
     if bands.is_empty() {
         return expect;
     }
-    // 标题带 = 中心离 expect 最近的高带（≥16px），不允许跨过描述段去猜。
+    // 标题带 = 中心离 expect 最近的高带（≥16px）。
+    // 两轮筛选：
+    //   ① 近距离优先（dist ≤ 18）：检测器位置可信时按它微调；
+    //   ② 全都远时，取**字高最大**的那一带 —— 实测检测器给的是卡片盒心，
+    //      标题在盒心上方可达 39px（2560×1061 实机：盒心 630 / 标题中心 591），
+    //      这时不能再赌「原地不动」：整块裁在标题下沿，OCR 只读到「[s：中」这种残字，
+    //      表现为「第二轮三张全空」。标题是整卡字号最大的一行，用带高挑它是对的；
+    //      描述段虽然字多但字**小**，带高只有标题的一半。
     const MAX_SHIFT: i32 = 18;
     const MIN_TITLE_H: usize = 16;
     let want_c = expect + win_h / 2;
-    let mut best: Option<(usize, i32)> = None; // (top, dist)
+    let mut near: Option<(usize, i32)> = None; // (top, dist)
+    let mut tallest: Option<(usize, usize)> = None; // (top, band_h)
     for (s, e) in bands {
         let bh = e - s;
         if bh < MIN_TITLE_H {
@@ -1537,17 +1629,25 @@ pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
         }
         let centre = (s + e) / 2;
         let dist = (centre as i32 - want_c as i32).abs();
-        if dist > MAX_SHIFT {
-            continue;
-        }
         // 窗口顶部：让带中心落在窗口中心（标题带通常 40~50px，窗口 72px，能包住）。
         // 用带中心而非带起始行算，否则带顶在 40 时会返回 4，标题反而出框。
         let top = centre.saturating_sub(win_h / 2).min(h - win_h);
-        if best.map(|(t, d)| dist < d || (dist == d && t > top)).unwrap_or(true) {
-            best = Some((top, dist));
+        if dist <= MAX_SHIFT && near.map(|(t, d)| dist < d || (dist == d && t > top)).unwrap_or(true) {
+            near = Some((top, dist));
+        }
+        if tallest.map(|(_, b)| bh > b).unwrap_or(true) {
+            tallest = Some((top, bh));
         }
     }
-    best.map(|(top, _)| top).unwrap_or(expect)
+    if let Some((top, _)) = near {
+        return top;
+    }
+    // 没有任何带落在检测器附近：只有在「最高一带确实明显高于最低门槛」时才改，
+    // 否则（整卡一片糊）保持原位，交给换位重读。
+    match tallest {
+        Some((top, bh)) if bh >= MIN_TITLE_H + 4 => top,
+        _ => expect,
+    }
 }
 
 /// 有槽位读不出来时，把裁框上下挪一挪重读，取匹配分最高的那个位置。
@@ -1577,10 +1677,21 @@ fn reread_shifted(
         };
         let Some(r) = rec else { continue };
         let text = r.text.trim().to_string();
-        if !plausible_text(&text) {
-            continue;
-        }
-        if let Some(m) = match_augment(&text, r.confidence, cat, s.match_cutoff) {
+        // CTC 打分不依赖逐字解码，所以这里不先过 plausible_text：先算 CTC，
+        // 再让逐字解码走旧路；两路取高分。
+        let ctc_m = state
+            .ctc
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|enc| enc.score(&r.logp, r.classes, CTC_MIN_LL)))
+            .map(|c| to_match_result(c, &text, r.confidence));
+        let fuzzy = if plausible_text(&text) { match_augment(&text, r.confidence, cat, s.match_cutoff) } else { None };
+        let m = match (ctc_m, fuzzy) {
+            (Some(c), Some(f)) => Some(if c.score >= f.score { c } else { f }),
+            (Some(c), None) => Some(c),
+            (None, f) => f,
+        };
+        if let Some(m) = m {
             if best.as_ref().map(|b| m.score > b.0.score).unwrap_or(true) {
                 best = Some((m, text));
             }
@@ -1614,7 +1725,7 @@ pub fn cluster_offer_row(centers: &[(f32, f32)], rh: f32) -> Vec<(f32, f32)> {
 ///
 /// 两个点的 x 间距就是卡距 d，y 均值就是这一排的基线。海克斯选卡永远是
 /// 等距横排（3 张或 4 张），所以从这两个点向两侧按 d 补齐即可：
-///   · 若两点相邻（d ≈ 0.19w，4 卡布局）：补到 4 张；
+///   · 若两点相邻（d ≈ 0.19w，4 卡布局）：按 d 补，最多补到 3 张；
 ///   · 若两点隔一位（d ≈ 0.38w，3 卡/4 卡隔点）：先按 d/2 还原相邻卡距再补。
 /// 补齐后交给 [`pick_offer_row`] 做等距校验，落在屏幕外的点会被自然淘汰。
 pub fn extrapolate_two_points(centers: &[(f32, f32)], w: f32) -> Vec<(f32, f32)> {
@@ -1633,7 +1744,13 @@ pub fn extrapolate_two_points(centers: &[(f32, f32)], w: f32) -> Vec<(f32, f32)>
     if step < w * 0.08 || step > w * 0.35 {
         return centers.to_vec();
     }
-    // 以锚点为基准，向左右按 step 补齐，最多 4 张，且都留在画面内。
+    // 以锚点为基准，向左右按 step 补齐，**最多补到 3 张**，且都留在画面内。
+    //
+    // 为什么不再补到 4：3 张是标准局面（前几轮），4 张只在第 4 轮之后出现，
+    // 而 4 卡局检测器实测能稳定吐出 4 个点、根本不需要外推。旧版无条件补到 4，
+    // 于是「3 张卡的界面 + 检测器只吐 2 个点」会凭空造出第 4 个卡位，
+    // 面板上多出一个永远读不出内容的空槽 —— 用户看到的就是「3 个海克斯识别出 4 个槽」。
+    // 少一个槽（显示 3/4）比凭空多一个假槽好得多。
     let mut xs: Vec<f32> = vec![p[0].0, p[1].0];
     // 用 step 把两点之间也补成等距（隔点吐的情况）
     let between = ((gap / step).round() as usize).saturating_sub(1);
@@ -1641,7 +1758,7 @@ pub fn extrapolate_two_points(centers: &[(f32, f32)], w: f32) -> Vec<(f32, f32)>
         xs.push(p[0].0 + step * k as f32);
     }
     xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    while xs.len() < 4 {
+    while xs.len() < 3 {
         let left = xs[0] - step;
         let right = xs[xs.len() - 1] + step;
         // 哪一侧更靠近画面中心就先补哪侧，避免单侧溢出
@@ -1709,11 +1826,87 @@ pub fn grab_rect_of(src: &RgbImage, x: i32, y: i32, w: u32, h: u32) -> Result<Rg
     Ok(RgbImage { width: cw, height: ch, data })
 }
 
+/// 启动预热：把检测器、OCR 会话、CTC 目录索引一次加载好。
+///
+/// 这三样原本都是「第一帧现用现加载」：读 60MB 检测器 + 16MB OCR 会话，
+/// 再按字典把 277 条符文名编码成 CTC 扩展序列，合计 1~2 秒。
+/// 全砸在「第一个海克斯出现」那一刻，用户看到的就是弹出前干等。
+/// 启动时在后台线程里做完，识别时只剩推理。
+///
+/// 刻意容忍失败：模型文件缺失是允许的状态（检测器可退化为条带闸门），
+/// 预热失败只记日志，不影响随后的 tick 自己再试一次。
+pub fn warm_up(app: &tauri::AppHandle) {
+    let state = app.state::<Shared>();
+    let s = state.settings.lock().unwrap().clone();
+
+    // 1) 检测器
+    if let Some(model) = crate::locator::default_model() {
+        let mut g = state.detector.lock().unwrap();
+        if g.is_none() {
+            let dll = crate::config::resolve_ort_dll();
+            match crate::locator::Detector::open(&model, dll.as_deref()) {
+                Ok(d) => {
+                    *g = Some(d);
+                    log::info!("预热：卡牌检测器已加载");
+                }
+                Err(e) => log::warn!("预热：检测器加载失败（稍后重试）: {e}"),
+            }
+        }
+    }
+
+    // 2) OCR 会话
+    {
+        let mut g = state.ocr.lock().unwrap();
+        if g.is_none() {
+            match load_engine() {
+                Ok(e) => {
+                    *g = Some(e);
+                    log::info!("预热：OCR 引擎已加载");
+                }
+                Err(e) => log::warn!("预热：OCR 加载失败（稍后重试）: {e}"),
+            }
+        }
+    }
+
+    // 3) CTC 目录索引（依赖 OCR 字典 + 数据目录）
+    let cat = state.catalog.lock().unwrap().clone();
+    if let Some(cat) = cat {
+        let keys = {
+            let g = state.ocr.lock().unwrap();
+            g.as_ref().map(|e| e.keys().to_vec())
+        };
+        if let Some(keys) = keys {
+            let t = Instant::now();
+            let enc = crate::ctc::CatalogEncoder::build(&keys, &cat);
+            log::info!("预热：CTC 索引 {} 条 / {}ms", enc.entries.len(), t.elapsed().as_millis());
+            *state.ctc.lock().unwrap() = Some(Arc::new(enc));
+        }
+    }
+    let _ = s;
+}
+
 fn load_engine() -> Result<OcrEngine> {
     let model = crate::config::resolve_model("PP-OCRv5_mobile_rec.onnx").ok_or_else(|| anyhow::anyhow!("未找到 PP-OCRv5_mobile_rec.onnx"))?;
     let keys = crate::config::resolve_model("PP-OCRv5_mobile_rec_keys.txt").ok_or_else(|| anyhow::anyhow!("未找到字典文件"))?;
     let dll = crate::config::resolve_ort_dll();
     OcrEngine::new(&model, &keys, dll.as_deref())
+}
+
+/// CTC 目录打分的最低 log 似然门槛。
+///
+/// 实测清晰帧（逐字置信度 0.97~1.00）的绝对似然在 -4.5 附近：CTC 的似然是
+/// T≈30~40 步概率的连乘，任何一帧都不可能接近 1。门槛只用来挡「整帧都是噪声」
+/// （均匀分布时似然约 -300 量级），真正的可信度由 margin 决定。
+const CTC_MIN_LL: f32 = -12.0;
+
+/// CTC 结果转成 matcher 的 MatchResult（pipeline 后续按 ocr_confidence / score 处理）
+fn to_match_result(c: crate::ctc::CtcMatch, raw: &str, ocr_conf: f64) -> crate::matcher::MatchResult {
+    crate::matcher::MatchResult {
+        augment_index: c.augment_index,
+        score: c.score,
+        raw_text: raw.to_string(),
+        ocr_confidence: ocr_conf,
+    }
 }
 
 /// 当前英雄缺 Hexdata 出装时，后台抓一次并写回目录（不阻塞轮询）
@@ -2204,13 +2397,28 @@ mod tests {
 
     #[test]
     fn title_row_found_when_detector_center_is_off() {
-        // 标题实际在 40~88，检测器给的窗口从 72 起（中心 108）—— 偏了 44px，
-        // 超出 ±18px 的合理漂浮范围。此时应保守不动（交给换位重读），
-        // 而不是硬拽过去：远离 expect 的「高亮带」更可能是描述或任务栏。
+        // 实机回归（2560×1061 真实卡面）：检测器给的是卡片盒心 y=630，
+        // 标题真实中心 y=591，偏差 39px，远超 ±18px 的「近距离」范围。
+        // 旧版在这种情况下原地不动，裁框整块落在标题下沿，OCR 只读到
+        // 「[s：中」「c练腿日」这种残字 —— 这正是「第二轮三个空」的根因。
+        // 现在第二档按「字高最大」补选：标题是整卡字号最大的一行，应能拽过去。
         let (top, bar) = (40u32, 48u32);
         let img = card_with_text(top, bar, 400, 190);
-        let got = title_row_offset(&img, 72, 72);
-        assert_eq!(got, 72, "超出合理范围的偏移不该硬拽");
+        let got = title_row_offset(&img, 88, 80);
+        // 标题带中心 = 64，窗口 88 → 框顶应为 64-44 = 20
+        assert_eq!(got, 20, "检测器偏 40px 时仍应把裁框拉到标题带");
+        let centre = got + 88 / 2;
+        assert!((centre as i32 - 64).abs() <= 2, "框中心应贴合标题带中心，实际 {centre}");
+    }
+
+    #[test]
+    fn distant_short_description_band_is_not_pulled() {
+        // 第二档的保护：远离检测器位置的「矮带」（描述段小字）不该被拽过去。
+        // 只有明显高于 MIN_TITLE_H 的带才算标题（标题字高约是正文的两倍）。
+        let mut img = card_with_text(150, 19, 400, 190); // 只有一条 19px 的矮带，且在下方
+        let got = title_row_offset(&img, 88, 0);
+        assert_eq!(got, 0, "矮的描述带不该把裁框拽下去");
+        let _ = &mut img;
     }
 
     #[test]
@@ -2281,29 +2489,43 @@ mod tests {
     }
 
     #[test]
-    fn two_detected_cards_are_extrapolated_to_full_row() {
-        // 18:24 实机四选一：检测器只吐出中间的 2 个卡位（间距约 0.19*2560），
-        // 旧逻辑 <3 点直接放弃，整轮全空。两个锚点应能补齐到 4 张并过等距校验。
+    fn two_detected_cards_are_extrapolated_to_a_row_of_three() {
+        // 实机：检测器只吐出中间的 2 个卡位（间距约 0.19*2560），旧逻辑 <3 点直接放弃，
+        // 整轮全空。两个锚点应能补齐成一排。
+        // 注意只补到 3 张：2 个点无法区分「3 卡局」还是「4 卡局」（两者卡距接近），
+        // 而 4 卡局检测器实测能直接吐 4 个点。补到 4 会凭空造出假槽 ——
+        // 用户看到的「3 个海克斯识别出 4 个槽」就是这么来的。
         let w = 2560.0;
         let two = vec![(1020.0, 612.0), (1506.0, 612.0)]; // 间距 486 ≈ 0.19w
         let ext = extrapolate_two_points(&two, w);
-        assert!(ext.len() >= 4, "应补齐到至少 4 张，实得 {}", ext.len());
+        assert!(ext.len() >= 3, "至少要补齐到 3 张，实得 {}", ext.len());
         let picked = pick_offer_row(&cluster_offer_row(&ext, 1440.0), w).unwrap();
-        assert_eq!(picked.len(), 4);
+        assert_eq!(picked.len(), 3, "不该凭空补出第 4 个槽");
         // 两个真实锚点必须原样保留在补齐结果里
         assert!(picked.iter().any(|c| (c.0 - 1020.0).abs() < 1.0));
         assert!(picked.iter().any(|c| (c.0 - 1506.0).abs() < 1.0));
     }
 
     #[test]
-    fn two_sparse_cards_are_extrapolated() {
-        // 检测器隔点吐出第 1、3 张（间距约 0.38w），应还原单卡距后补齐。
+    fn two_sparse_cards_are_extrapolated_without_inventing_a_fourth() {
+        // 检测器隔点吐出第 1、3 张（间距约 0.38w），应还原单卡距补齐到 3 张。
+        // 旧版这里的断言是 4——那正是「3 卡局多出一个空槽」的固化：真实只有 3 张，
+        // 第 4 个位置是凭空外推出来的。
         let w = 2560.0;
         let two = vec![(540.0, 612.0), (1506.0, 612.0)]; // 间距 966 ≈ 0.38w
         let ext = extrapolate_two_points(&two, w);
         let picked = pick_offer_row(&cluster_offer_row(&ext, 1440.0), w).unwrap();
-        assert_eq!(picked.len(), 4);
+        assert_eq!(picked.len(), 3);
         assert!(picked.iter().any(|c| (c.0 - 540.0).abs() < 1.0));
+    }
+
+    #[test]
+    fn four_card_layout_is_still_recognised_when_detector_gives_four() {
+        // 4 卡局靠检测器直接给 4 个点，不依赖外推
+        let w = 2560.0;
+        let four = vec![(560.0, 620.0), (1040.0, 620.0), (1520.0, 620.0), (2000.0, 620.0)];
+        let picked = pick_offer_row(&four, w).unwrap();
+        assert_eq!(picked.len(), 4, "检测器给全 4 个点时仍应识别 4 卡局");
     }
 
     #[test]

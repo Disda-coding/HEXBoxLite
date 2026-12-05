@@ -27,6 +27,7 @@ impl Detector {
             }
         }
         let session = Session::builder()?
+            .with_intra_threads(crate::ocr::DETECTOR_INTRA_THREADS)?
             .commit_from_file(model)
             .with_context(|| format!("加载卡牌检测模型失败: {}", model.display()))?;
         let input = session.inputs[0].name.clone();
@@ -54,26 +55,40 @@ impl Detector {
         let mut chw = vec![fill; 3 * SIDE * SIDE];
         let iw = img.width as usize;
         let ih = img.height as usize;
+        // x 方向的采样坐标与 y 无关：预计算一次，内层只做 y 方向插值。
+        // 旧实现对每个像素都重算 sx/x0/x1/fx，1440p 整窗 147K 像素 × 3 通道里
+        // 超过一半的浮点运算都花在重复算这 4 个量上（实测 letterbox 占检测器 13/42ms）。
+        let mut xs = vec![(0usize, 0usize, 0f32); nw];
+        for x in 0..nw {
+            let sx = (x as f32 + 0.5) / scale - 0.5;
+            let x0 = sx.floor().max(0.0) as usize;
+            let x1 = (x0 + 1).min(iw - 1);
+            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+            xs[x] = (x0, x1, fx);
+        }
         for y in 0..nh {
             let sy = (y as f32 + 0.5) / scale - 0.5;
             let y0 = sy.floor().max(0.0) as usize;
             let y1 = (y0 + 1).min(ih - 1);
             let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+            let gy = 1.0 - fy;
+            let row0 = y0 * iw;
+            let row1 = y1 * iw;
+            let di0 = (y + pad_y) * SIDE + pad_x;
             for x in 0..nw {
-                let sx = (x as f32 + 0.5) / scale - 0.5;
-                let x0 = sx.floor().max(0.0) as usize;
-                let x1 = (x0 + 1).min(iw - 1);
-                let fx = (sx - x0 as f32).clamp(0.0, 1.0);
-                let di = (y + pad_y) * SIDE + (x + pad_x);
+                let (x0, x1, fx) = xs[x];
+                let gx = 1.0 - fx;
+                let di = di0 + x;
+                let i00 = (row0 + x0) * 3;
+                let i10 = (row0 + x1) * 3;
+                let i01 = (row1 + x0) * 3;
+                let i11 = (row1 + x1) * 3;
+                let (w00, w10, w01, w11) = (gx * gy, fx * gy, gx * fy, fx * fy);
                 for c in 0..3 {
-                    let p00 = img.data[(y0 * iw + x0) * 3 + c] as f32;
-                    let p10 = img.data[(y0 * iw + x1) * 3 + c] as f32;
-                    let p01 = img.data[(y1 * iw + x0) * 3 + c] as f32;
-                    let p11 = img.data[(y1 * iw + x1) * 3 + c] as f32;
-                    let v = p00 * (1.0 - fx) * (1.0 - fy)
-                        + p10 * fx * (1.0 - fy)
-                        + p01 * (1.0 - fx) * fy
-                        + p11 * fx * fy;
+                    let v = img.data[i00 + c] as f32 * w00
+                        + img.data[i10 + c] as f32 * w10
+                        + img.data[i01 + c] as f32 * w01
+                        + img.data[i11 + c] as f32 * w11;
                     chw[c * SIDE * SIDE + di] = v / 255.0;
                 }
             }

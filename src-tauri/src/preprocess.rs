@@ -61,10 +61,12 @@ pub fn preprocess(img: &RgbImage, force_invert: Option<bool>) -> Preprocessed {
         norm[i] = v as u8;
     }
 
-    // 缩放到高度 48，宽度按比例（限制最大宽度）
+    // 缩放到高度 48，宽度按比例（限制最大宽度）。
+    // 用 Triangle（双线性）而不是 Lanczos3：竞品对齐 PillOW bilinear，三张卡实测
+    // Lanczos3 的 6 次采样在 48px 高的小图上收益为零，却是预处理里最贵的一步。
     let target_w = ((w as f32 * MODEL_HEIGHT as f32 / h as f32).round() as u32).clamp(32, MAX_WIDTH);
     let src = image::GrayImage::from_raw(img.width, img.height, norm.clone()).expect("灰度缓冲尺寸一致");
-    let resized = image::imageops::resize(&src, target_w, MODEL_HEIGHT, image::imageops::FilterType::Lanczos3);
+    let resized = image::imageops::resize(&src, target_w, MODEL_HEIGHT, image::imageops::FilterType::Triangle);
 
     let mut chw = vec![0f32; (3 * MODEL_HEIGHT * target_w) as usize];
     let plane = (MODEL_HEIGHT * target_w) as usize;

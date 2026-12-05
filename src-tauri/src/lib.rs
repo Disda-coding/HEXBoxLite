@@ -6,6 +6,7 @@ pub mod capture_probe;
 pub mod aliases;
 pub mod catalog;
 pub mod config;
+pub mod ctc;
 pub mod dataupdate;
 pub mod datasource;
 pub mod hexbox;
@@ -34,6 +35,8 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     pub catalog: Mutex<Option<Arc<catalog::Catalog>>>,
     pub ocr: Mutex<Option<ocr::OcrEngine>>,
+    /// CTC 目录打分索引：按 OCR 字典把符文目录编码一次，每帧只做 DP
+    pub ctc: Mutex<Option<Arc<ctc::CatalogEncoder>>>,
     /// 卡牌中心检测器（可选，本机存在 HexBox 的 own-card-detector.onnx 时才启用）
     pub detector: Mutex<Option<locator::Detector>>,
     pub engine: Mutex<pipeline::Engine>,
@@ -91,6 +94,7 @@ pub fn run() -> Result<()> {
         settings: Mutex::new(settings),
         catalog: Mutex::new(None),
         ocr: Mutex::new(None),
+        ctc: Mutex::new(None),
         detector: Mutex::new(None),
         engine: Mutex::new(pipeline::Engine::default()),
         data_log: Mutex::new(vec![format!("HexLite {} 启动", env!("CARGO_PKG_VERSION"))]),
@@ -186,17 +190,40 @@ pub fn run() -> Result<()> {
                 });
             }
 
+            // 预热：检测器 / OCR 模型 / CTC 目录索引原本都是**第一帧现用现加载**。
+            // 一次加载要读 onnx 会话（检测器 60MB、OCR 16MB）+ 建 277 条候选的编码表，
+            // 实测合起来 1~2 秒，全压在「第一个海克斯出现」那一刻 —— 这就是用户说的
+            // 冷启动慢（第一个海克斯出来要等比较久）。启动后立刻在后台加载好，
+            // 等到真要识别时只剩推理本身。
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let app = handle.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let t = std::time::Instant::now();
+                    pipeline::warm_up(&app);
+                    log::info!("识别引擎预热完成 {}ms", t.elapsed().as_millis());
+                })
+                .await;
+            });
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
                 loop {
                     ticker.tick().await;
                     let app = handle.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        pipeline::tick(&app);
-                        pipeline::sync_gear(&app);
-                    })
-                    .await;
+                    let _ = tauri::async_runtime::spawn_blocking(move || pipeline::tick(&app)).await;
+                }
+            });
+            // 出装窗同步单独一个任务：它内部有 120ms 的「等 WebView 画完」，
+            // 和 tick 串在一起会把下一轮识别整体推迟（旧版就是串在同一个任务里）。
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
+                loop {
+                    ticker.tick().await;
+                    let app = handle.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || pipeline::sync_gear(&app)).await;
                 }
             });
             let handle = app.handle().clone();
