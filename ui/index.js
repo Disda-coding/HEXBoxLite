@@ -400,7 +400,7 @@
         out.textContent = (dc.message || '启动时自动查新 · 还没检查') + (dc.checked_at ? ' · ' + dc.checked_at : '');
         el.title = (dc.remote_resg || dc.remote_hexdata)
           ? `远端 ResG ${dc.remote_resg || '—'} / Hexdata ${dc.remote_hexdata || '—'}\n本地目录 ${(c && c.generated_at) || '—'}`
-          : '两个源的版本对不上，就重建目录';
+          : '启动时自动比对两个统计源的版本，不一致就重建目录并立即生效';
       }
     }
 
@@ -496,7 +496,7 @@
     if (!word) return;
 
     let w = '还没查过';
-    let s = '点一下，看有没有新版。';
+    let s = '点「查一下」看有没有新版本；包会先验 minisign 签名再装。';
     let hot = false;
     let fine = false;
     let pct = 0;
@@ -529,7 +529,7 @@
         break;
       case 'ready':
         w = '包已下载并验签';
-        s = '点一下，我换完文件自己起来。';
+        s = '点「重启并安装」，程序会自己换文件再起来。';
         fine = true;
         canInstall = true;
         pct = 100;
@@ -1386,10 +1386,7 @@
         if (!window.__pkHint) {
           window.__pkHint = 1;
           $('debugOut').textContent =
-            `选人浮层连不上客户端：${p.error}\n` +
-            `客户端是管理员开的，我也要。\n` +
-            `启动时会自动提权。\n` +
-            `刚才取消了？点「以管理员重启」。`;
+            `选人浮层连不上客户端：${p.error}\n客户端以管理员运行，HexLite 需要同等权限。启动时会自动请求提权；若刚才取消了 UAC，可点「以管理员重启」重试。`;
         }
       } else {
         $('btnAdmin').style.display = 'none';

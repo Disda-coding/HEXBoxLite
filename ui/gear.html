@@ -5,13 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>HexLite Gear</title>
 <style>
-  /* HexLite 出装窗 · 暗房 · 旧铜
-     规矩：不用紫/靛；底不是纯平（噪点 + 铜色光晕）。 */
   :root{
-    --bg:#17130f;
-    --text:#f0e6d6;
-    --copper:#c9743a;
-    --copper-2:#e9a465;
+    --paper:#f2ebd9;
+    --mustard:#bd8a15;
     --up:#ff6b4a;
     --down:#57c06a;
   }
@@ -24,24 +20,21 @@
   #box{
     display:block;width:100%;height:100%;
     padding:7px 9px 9px;
-    background:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.14'/%3E%3C/svg%3E"),
-      radial-gradient(220px 120px at 96% -14%,rgba(201,116,58,.24),transparent 62%),
-      rgba(23,19,15,.93);
-    border-right:3px solid var(--copper);
-    color:var(--text);
+    background:rgba(11,9,7,.9);
+    border-right:3px solid var(--mustard);
+    color:var(--paper);
   }
   #who{
     display:flex;align-items:baseline;gap:6px;
     padding-bottom:2px;margin-bottom:3px;
-    border-bottom:1px solid rgba(236,214,186,.22);
+    border-bottom:1px solid rgba(239,230,210,.22);
   }
   #who b{
     font-size:15.5px;font-weight:800;letter-spacing:.03em;
     flex:0 1 auto;min-width:0;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
-  #who i{flex:none;font-style:normal;font-size:11.5px;color:var(--copper-2);font-weight:800;font-family:"Bahnschrift",monospace;}
+  #who i{flex:none;font-style:normal;font-size:11.5px;color:#f0c14b;font-weight:800;font-family:"Bahnschrift",monospace;}
   #line{
     display:flex;align-items:baseline;gap:6px;
     font-family:"Bahnschrift",monospace;
@@ -51,21 +44,21 @@
   #gDl{font-size:12px;font-weight:800;}
   #gDl.up{color:var(--up);}
   #gDl.dn{color:var(--down);}
-  #gMeta{margin-left:auto;font-size:9px;color:rgba(240,230,214,.5);}
+  #gMeta{margin-left:auto;font-size:9px;color:rgba(239,230,210,.5);}
   #its{display:flex;gap:4px;}
   .it{width:40px;flex:none;text-align:center;}
   .it img{
     width:38px;height:38px;display:block;margin:0 auto 2px;
-    border:1px solid rgba(201,116,58,.5);background:rgba(0,0,0,.35);
+    border:1px solid rgba(189,138,21,.55);background:rgba(0,0,0,.35);
   }
   .it span{
     display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
     font-size:8px;line-height:1.2;
-    color:rgba(240,230,214,.85);
+    color:rgba(239,230,210,.85);
     word-break:break-all;overflow:hidden;
   }
-  #its .it:first-child img{border-color:var(--copper-2);}
-  #empty{font-size:11px;color:rgba(240,230,214,.55);padding:4px 0;}
+  #its .it:first-child img{border-color:var(--mustard);}
+  #empty{font-size:11px;color:rgba(239,230,210,.55);padding:4px 0;}
 </style>
 </head>
 <body>
