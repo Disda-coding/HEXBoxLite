@@ -1187,6 +1187,8 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                         ctc_ms_total += t0.elapsed().as_secs_f64() * 1000.0;
                         m
                     });
+                    // CTC 的 margin 决定保底：margin 越大，越不该让逐字解码的 OCR 概率否决它
+                    let ctc_margin = ctc_hit.as_ref().map(|c| c.margin).unwrap_or(0.0);
                     let (m, via_ctc) = match (ctc_hit, fuzzy) {
                         (Some(c), Some(f)) if c.score >= f.score => (Some(to_match_result(c, &text, r.confidence)), true),
                         (_, Some(f)) => (Some(f), false),
@@ -1202,10 +1204,11 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                         );
                     }
                     raws.push((text, m.as_ref().map(|m| m.score).unwrap_or(0.0)));
-                    obs.push(crate::stability::Observation::new(
+                    obs.push(crate::stability::Observation::with_floor(
                         m.as_ref().map(|m| m.augment_index),
                         m.as_ref().map(|m| m.score).unwrap_or(0.0),
                         r.confidence,
+                        ctc_confidence_floor(via_ctc, ctc_margin),
                     ));
                 }
                 Err(err) => {
@@ -1242,12 +1245,17 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                 todo.truncate(budget);
                 for i in todo {
                     let Some((cx, cy)) = cs.get(i).copied() else { continue };
-                    if let Some((m, text)) = reread_shifted(state, &cat, s, cx, cy, fw, fh) {
+                    if let Some((m, text, floor)) = reread_shifted(state, &cat, s, cx, cy, fw, fh) {
                         log::info!("槽{} 原位没读出来，换位重读命中「{}」{:.0} 分", i, text, m.score);
                         if i < raws.len() {
                             raws[i] = (text, m.score);
                         }
-                        obs[i] = crate::stability::Observation::new(Some(m.augment_index), m.score, m.ocr_confidence);
+                        obs[i] = crate::stability::Observation::with_floor(
+                            Some(m.augment_index),
+                            m.score,
+                            m.ocr_confidence,
+                            floor,
+                        );
                     }
                 }
             }
@@ -1788,10 +1796,10 @@ fn reread_shifted(
     cy: i32,
     fw: i32,
     fh: i32,
-) -> Option<(crate::matcher::MatchResult, String)> {
+) -> Option<(crate::matcher::MatchResult, String, f64)> {
     // ±32% 裁框高：覆盖「标题整体偏出框」的大半情形，又不至于挪到隔壁一行字
     let step = ((fh as f32) * 0.32).round() as i32;
-    let mut best: Option<(crate::matcher::MatchResult, String)> = None;
+    let mut best: Option<(crate::matcher::MatchResult, String, f64)> = None;
     for dy in [-step, step] {
         let Ok(img) = capture::capture_rect(cx - fw / 2, cy - fh / 2 + dy, fw, fh) else { continue };
         let p = preprocess(&img, None);
@@ -1808,17 +1816,19 @@ fn reread_shifted(
             .ctc
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().and_then(|(enc, _)| enc.score(&r.logp, r.classes, CTC_MIN_LL)))
-            .map(|c| to_match_result(c, &text, r.confidence));
+            .and_then(|g| g.as_ref().and_then(|(enc, _)| enc.score(&r.logp, r.classes, CTC_MIN_LL)));
+        let ctc_margin = ctc_m.as_ref().map(|c| c.margin).unwrap_or(0.0);
+        let ctc_m = ctc_m.map(|c| to_match_result(c, &text, r.confidence));
         let fuzzy = if plausible_text(&text) { match_augment(&text, r.confidence, cat, s.match_cutoff) } else { None };
-        let m = match (ctc_m, fuzzy) {
-            (Some(c), Some(f)) => Some(if c.score >= f.score { c } else { f }),
-            (Some(c), None) => Some(c),
-            (None, f) => f,
+        let (m, via_ctc) = match (ctc_m, fuzzy) {
+            (Some(c), Some(f)) if c.score >= f.score => (Some(c), true),
+            (_, Some(f)) => (Some(f), false),
+            (Some(c), None) => (Some(c), true),
+            (None, None) => (None, false),
         };
         if let Some(m) = m {
             if best.as_ref().map(|b| m.score > b.0.score).unwrap_or(true) {
-                best = Some((m, text));
+                best = Some((m, text, ctc_confidence_floor(via_ctc, ctc_margin)));
             }
         }
     }
@@ -2058,6 +2068,29 @@ fn load_engine() -> Result<OcrEngine> {
 /// T≈30~40 步概率的连乘，任何一帧都不可能接近 1。门槛只用来挡「整帧都是噪声」
 /// （均匀分布时似然约 -300 量级），真正的可信度由 margin 决定。
 const CTC_MIN_LL: f32 = -12.0;
+
+/// CTC 命中时给观测的可信度保底。
+///
+/// CTC 目录打分的分数由 margin（第一名与第二名的似然差）主导：margin≥20 → 100 分，
+/// margin=5 → 98 分。它不依赖逐字解码，所以标题被裁掉半个字（「侵蚀」→「侵」）时
+/// 分数照样是 100，而逐字解码的 OCR 概率会掉到 0.6 附近 —— 刚好卡在
+/// `CATALOGUE_CONFIRM_MIN_CONFIDENCE`（0.62）下面，表现为「每帧都匹配 100 分，
+/// 却永远不确认」。margin 足够大时给个保底，让 OCR 概率只压上限、不否决。
+///
+/// 保守取值：margin≥10 → 0.75（明显高于 0.62 门槛），margin≥5 → 0.66（刚过门槛）。
+/// 模糊匹配路径不给保底 —— 它的分数来自字符串相似度，没有 margin 这种独立证据。
+fn ctc_confidence_floor(via_ctc: bool, margin: f32) -> f64 {
+    if !via_ctc {
+        return 0.0;
+    }
+    if margin >= 10.0 {
+        0.75
+    } else if margin >= 5.0 {
+        0.66
+    } else {
+        0.0
+    }
+}
 
 /// CTC 结果转成 matcher 的 MatchResult（pipeline 后续按 ocr_confidence / score 处理）
 fn to_match_result(c: crate::ctc::CtcMatch, raw: &str, ocr_conf: f64) -> crate::matcher::MatchResult {

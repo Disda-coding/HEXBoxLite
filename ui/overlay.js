@@ -86,9 +86,20 @@
     // 模糊匹配低于 90 分就挂「疑似」并把原文摊出来，别让 0.9 的观感骗人。
     const lowMatch = (c.match_score == null ? 100 : c.match_score) < 90;
     const suspect = lowMatch ? '<span class="q suspect">疑似</span>' : '';
-    // ResG 全网胜率 + 相对本英雄的增量（正红负绿，和 ResG 站一致）
+    // ResG 全网胜率 + 该英雄的净贡献（正红负绿，和 ResG 站一致）
+    //
+    // 方向用 ▲/▼ 而不是 +/-：绿色配「+」会让人以为是「胜率 − 基线」，
+    // 而这个数**不是**那个差值 —— 它是精修模型扣掉英雄自身强度后的净贡献
+    // （或 ResG 的英雄内增量再按样本收缩），所以胜率高于基线时它照样可以是负的。
+    // 右边的「本英雄 xx.x%」才是和它配对的胜率，用户可以自己对照。
     const d = c.hero_delta;
-    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}">${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(1)}</i>`;
+    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(c.delta_source || '')}">${d >= 0 ? '▲' : '▼'}${Math.abs(d * 100).toFixed(1)}</i>`;
+    const heroWr = c.hero_wr == null ? '' : `本英雄 ${pct(c.hero_wr)}`;
+    // 这一行可用宽度只有 ~289px（360px 卡 − 内边距 − 39px 缩进），量过预算：
+    // 「ResG 51.2%」+「▲0.4」+「本英雄 52.1% · 8.6 万局」约 360px 会撑破。
+    // 所以有本英雄胜率时优先放它（它才是和 delta 配对的数），局数退让；
+    // 没有本英雄数据时（base-only）仍显示局数。完整局数在控制台面板里一直都在。
+    const tail = heroWr || games(c.games);
 
     return `<article class="tk ${rankCls}">
       <div class="rk">${rankTxt}</div>
@@ -100,7 +111,7 @@
         <span class="num">${whole}<small>.${frac}</small></span>
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
-      <div class="rw">ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${games(c.games)}</span></div>
+      <div class="rw">ResG <b>${pct(c.wr)}</b>${dTag}<span class="gm">${tail}</span></div>
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }
@@ -137,7 +148,7 @@
   function render(rec) {
     if (!rec || !rec.candidates || !rec.candidates.length) { dbg('render 收到空数据'); return; }
     // 内容没变就不重绘（防止轮询反复重绘造成闪烁）
-    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.raw_text, Math.round((c.match_score == null ? 100 : c.match_score))])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.items || []).length;
+    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.hero_delta == null ? null : Math.round(c.hero_delta * 1000), c.raw_text, Math.round((c.match_score == null ? 100 : c.match_score))])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.items || []).length;
     if (sig === lastSig) return;
     const first = !lastSig;
     lastSig = sig;

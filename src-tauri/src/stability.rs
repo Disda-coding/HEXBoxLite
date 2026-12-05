@@ -41,12 +41,30 @@ impl Observation {
 
     /// 由匹配结果构造：`match_score` 为 0~100 的模糊匹配分，`ocr_confidence` 为 CTC 平均概率
     pub fn new(augment_index: Option<usize>, match_score: f64, ocr_confidence: f64) -> Self {
+        Self::with_floor(augment_index, match_score, ocr_confidence, 0.0)
+    }
+
+    /// 带保底的观测：`floor` 是这条观测的可信度下限。
+    ///
+    /// 为什么需要：标题被裁掉半个字时，逐字解码会掉字（「侵蚀」→「侵」），OCR 的
+    /// 平均概率跟着掉到 0.6 附近 —— 刚好卡在 `min_confidence` 0.62 下面，于是**名字
+    /// 匹配 100 分也永远不确认**（实测 21:40 那一轮，槽0 每帧都是「侵」100 分，
+    /// `累计确认` 却连续 8 秒停在 2/3）。
+    ///
+    /// 但 CTC 目录打分的分数由 **margin（第一名与第二名的似然差）** 主导，margin≥20
+    /// 就是 100 分 —— 它不依赖逐字解码，掉字也照样能把整个名字从目录里分出来。
+    /// 所以 margin 足够大时，OCR 概率只用来「别太自信」，不该一票否决。
+    ///
+    /// 保底**只作用于 OCR 概率这一项**：名字对不对仍然只由匹配分决定，
+    /// 匹配分低的时候保底救不了它（否则就成了「模糊匹配 40 分也敢上屏」）。
+    pub fn with_floor(augment_index: Option<usize>, match_score: f64, ocr_confidence: f64, floor: f64) -> Self {
         match augment_index {
             None => Self::none(),
-            Some(idx) => Self {
-                augment_index: Some(idx),
-                confidence: frame_confidence(match_score, ocr_confidence),
-            },
+            Some(idx) => {
+                let m = (match_score / 100.0).clamp(0.0, 1.0);
+                let o = ocr_confidence.clamp(0.0, 1.0).max(floor.clamp(0.0, 1.0));
+                Self { augment_index: Some(idx), confidence: m.min(o) }
+            }
         }
     }
 }
@@ -488,4 +506,34 @@ mod tests {
         assert_eq!(frame_confidence(0.0, 0.0), 0.0);
         assert!((frame_confidence(-10.0, 2.0) - 0.0).abs() < 1e-9);
     }
+
+    /// 回归：CTC margin 足够大时，逐字解码掉字导致的低 OCR 概率不该一票否决。
+    /// 实测 21:40 那一轮槽0 每帧都是「侵」100 分（CTC margin 很高），OCR 概率
+    /// ~0.6 卡在 0.62 门槛下面，`累计确认` 连续 8 秒停在 2/3。
+    #[test]
+    fn ctc_margin_floor_rescues_dropped_glyph() {
+        // min_frames=1 对应「画面刚变（fresh）」的单帧确认路径
+        let cfg = ConfirmConfig { min_frames: 1, ..ConfirmConfig::default() };
+        // 匹配 100 分、OCR 概率只有 0.60：没有保底时这个槽位永远确认不了
+        let mut t = Tracker::new();
+        let weak = Observation::new(Some(7), 100.0, 0.60);
+        let out = t.observe(&[weak, clean(2), clean(3)], &cfg);
+        assert_eq!(out.slots[0], None, "无保底时 0.60 低于门槛，这个槽位不该确认");
+        assert_eq!(out.confirmed, 2, "另外两个槽位正常确认");
+
+        // 带保底（CTC margin≥10 → 0.75）后单帧即可确认
+        let mut t2 = Tracker::new();
+        let floored = Observation::with_floor(Some(7), 100.0, 0.60, 0.75);
+        let out2 = t2.observe(&[floored, clean(2), clean(3)], &cfg);
+        assert_eq!(out2.confirmed, 3);
+        assert!(out2.gate_passes(&cfg));
+    }
+
+    /// 保底只抬高可信度，不改变「名字对不对由匹配分决定」：匹配分低时保底无效。
+    #[test]
+    fn floor_does_not_rescue_bad_match() {
+        let o = Observation::with_floor(Some(7), 40.0, 0.60, 0.75);
+        assert!(o.confidence < 0.62, "匹配分 40 时保底不该把它抬到门槛以上");
+    }
+
 }

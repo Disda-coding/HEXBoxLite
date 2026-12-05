@@ -17,7 +17,15 @@ pub struct CandidateView {
     pub hex_score: Option<f64>,
     pub hero_wr: Option<f64>,
     pub hero_games: Option<u64>,
+    /// `hero_delta` 的含义随 `delta_source` 变，**不是**「hero_wr − 基线」：
+    /// - `hexbox-matchup`：精修模型的净贡献（伤害类型加权 + 双重差分 + K 收缩），
+    ///   已经把英雄自身强度扣掉，所以胜率高于基线时它仍可能是负的；
+    /// - `resg-shrunk`：ResG 的英雄内增量（`dl`）再按 n/(n+K) 收缩；`dl` 缺失时
+    ///   退化成 `hero_wr − 该符文全网胜率`，基线就不是英雄基线了。
     pub hero_delta: Option<f64>,
+    /// 该英雄的整体胜率（基线），界面用来对照 `hero_wr`
+    #[serde(default)]
+    pub hero_base: Option<f64>,
     pub matched: bool,
     pub raw_text: String,
     pub match_score: f64,
@@ -151,6 +159,13 @@ fn evaluate(catalog: &Catalog, a: &crate::catalog::Augment, hero: Option<u64>, s
     }
 }
 
+/// 该英雄的整体胜率（基线）。界面上和 `hero_wr` 并排显示，
+/// 用户才能自己判断「这个符文把胜率抬高了还是拉低了」。
+fn hero_baseline(catalog: &Catalog, hero: Option<u64>) -> Option<f64> {
+    let h = hero?;
+    catalog.champ_by_id.get(&h).map(|&i| catalog.champions[i].wr)
+}
+
 /// 全局基础分：优先 hexdata 综合评分；否则由胜率线性映射（0.5→50, 0.6→90）
 ///
 /// 只来自官方名单、社区站没统计的条目给中性 50 分：认得出名字，但不假装有结论。
@@ -210,6 +225,7 @@ pub fn rank_all(catalog: &Catalog, hero_id: u64, limit: usize) -> Vec<CandidateV
             hero_wr: ev.hero_wr,
             hero_games: ev.hero_games,
             hero_delta: ev.hero_delta,
+            hero_base: hero_baseline(catalog, Some(hero_id)),
             matched: true,
             raw_text: String::new(),
             match_score: 100.0,
@@ -252,6 +268,7 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                     hero_wr: ev.hero_wr,
                     hero_games: ev.hero_games,
                     hero_delta: ev.hero_delta,
+                    hero_base: hero_baseline(catalog, opts.hero_id),
                     matched: true,
                     raw_text: String::new(),
                     match_score: 100.0,
@@ -275,6 +292,7 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                 hero_wr: None,
                 hero_games: None,
                 hero_delta: None,
+                hero_base: hero_baseline(catalog, opts.hero_id),
                 matched: false,
                 raw_text: String::new(),
                 match_score: 0.0,
