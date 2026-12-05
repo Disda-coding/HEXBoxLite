@@ -608,12 +608,17 @@ pub fn build_apply_script(p: &ApplyPlan) -> String {
     s.push_str(&format!("set \"LOG={}\"\r\n", q(&log)));
     s.push_str(&format!("set \"VER={}\"\r\n", p.version));
     s.push_str(":wait\r\n");
-    s.push_str(">nul 2>nul tasklist /FI \"PID eq %PID%\" /NH | find /I \"%PID%\"\r\n");
+    // 不能用 `tasklist | find`：find 从 stdin 读，脚本是 DETACHED_PROCESS 起的，
+    // 拿不到会正常关闭的 stdin，find.exe 会一直挂着不返回（实测卡死 25 分钟）。
+    // 改成 tasklist 写临时文件 + findstr 读文件，不碰 stdin。
+    s.push_str(">nul 2>nul tasklist /FI \"PID eq %PID%\" /NH > \"%TEMP%\\hl-wait-%PID%.txt\"\r\n");
+    s.push_str(">nul 2>nul findstr /C:\"%PID%\" \"%TEMP%\\hl-wait-%PID%.txt\"\r\n");
     s.push_str("if not errorlevel 1 (\r\n");
     // 不能用 timeout：脱离控制台时它会报「不支持输入重定向」
     s.push_str("  >nul ping -n 2 127.0.0.1\r\n");
     s.push_str("  goto wait\r\n");
     s.push_str(")\r\n");
+    s.push_str("del /q \"%TEMP%\\hl-wait-%PID%.txt\" >nul 2>nul\r\n");
     s.push_str(">>\"%LOG%\" echo [%DATE% %TIME%] 开始安装 v%VER%\r\n");
     s.push_str("copy /y \"%EXE%\" \"%EXE%.bak\" >nul 2>nul\r\n");
     s.push_str("robocopy \"%STAGE%\" \"%DEST%\" /E /IS /NFL /NDL /NJH /NJS >nul\r\n");
@@ -670,13 +675,15 @@ pub fn launch_apply(stage: &Path, version: &str) -> Result<PathBuf> {
     {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
+        // CREATE_NO_WINDOW：不弹控制台窗口。漏了它就是点更新时冒一个黑框杵在那儿。
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = std::process::Command::new("cmd");
         cmd.arg("/c")
             .arg(&script)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .creation_flags(DETACHED_PROCESS);
+            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
         cmd.spawn().with_context(|| format!("启动更新脚本失败: {}", script.display()))?;
     }
     mutate(|s| s.phase = "ready".into());
