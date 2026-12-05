@@ -608,9 +608,9 @@ pub fn build_apply_script(p: &ApplyPlan) -> String {
     s.push_str(&format!("set \"LOG={}\"\r\n", q(&log)));
     s.push_str(&format!("set \"VER={}\"\r\n", p.version));
     s.push_str(":wait\r\n");
-    // 不能用 `tasklist | find`：find 从 stdin 读，脚本是 DETACHED_PROCESS 起的，
-    // 拿不到会正常关闭的 stdin，find.exe 会一直挂着不返回（实测卡死 25 分钟）。
-    // 改成 tasklist 写临时文件 + findstr 读文件，不碰 stdin。
+    // DETACHED_PROCESS 下，凡是从 stdin 读的命令都会永久挂住（拿不到会正常关闭的 stdin）。
+    // 实测踩过：`tasklist | find` 的 find.exe 卡死 25 分钟（v0.1.1 的 bug）。
+    // 所以这里一律不用管道：tasklist 写临时文件 + findstr 读文件。
     s.push_str(">nul 2>nul tasklist /FI \"PID eq %PID%\" /NH > \"%TEMP%\\hl-wait-%PID%.txt\"\r\n");
     s.push_str(">nul 2>nul findstr /C:\"%PID%\" \"%TEMP%\\hl-wait-%PID%.txt\"\r\n");
     s.push_str("if not errorlevel 1 (\r\n");
@@ -621,15 +621,28 @@ pub fn build_apply_script(p: &ApplyPlan) -> String {
     s.push_str("del /q \"%TEMP%\\hl-wait-%PID%.txt\" >nul 2>nul\r\n");
     s.push_str(">>\"%LOG%\" echo [%DATE% %TIME%] 开始安装 v%VER%\r\n");
     s.push_str("copy /y \"%EXE%\" \"%EXE%.bak\" >nul 2>nul\r\n");
-    s.push_str("robocopy \"%STAGE%\" \"%DEST%\" /E /IS /NFL /NDL /NJH /NJS >nul\r\n");
-    s.push_str("if errorlevel 8 (\r\n");
-    s.push_str("  >>\"%LOG%\" echo [%DATE% %TIME%] 复制失败，回滚 exe\r\n");
+    // 复制整个 staging：必须用 xcopy，不能用 robocopy。
+    // 实测（detached + CREATE_NO_WINDOW）：robocopy 0.6s 就退出但**一个文件都没拷过去**
+    // （静默失败，update.log 已经写了「开始安装」所以看不出错）；xcopy 正常拷完。
+    //
+    // 但 xcopy 偶尔会返回 4（初始化错误）—— 旧进程刚退出、句柄还在回收时踩到。
+    // 所以重试 3 次，每次间隔 1 秒；只有 3 次都失败才走回滚。
+    s.push_str("set /a XC=0\r\n");
+    s.push_str(":xcopy\r\n");
+    s.push_str("xcopy \"%STAGE%\\*\" \"%DEST%\" /E /I /Y /Q >nul\r\n");
+    s.push_str("if not errorlevel 1 goto xcopy_ok\r\n");
+    s.push_str("set /a XC+=1\r\n");
+    s.push_str("if %XC% lss 3 (\r\n");
+    s.push_str("  >nul ping -n 2 127.0.0.1\r\n");
+    s.push_str("  goto xcopy\r\n");
+    s.push_str(")\r\n");
+    s.push_str(">>\"%LOG%\" echo [%DATE% %TIME%] xcopy 重试 3 次仍失败（errorlevel %XC%），回滚 exe\r\n");
     if p.launch {
         s.push_str(&format!("  if exist \"{}\" copy /y \"{}\" \"%EXE%\" >nul 2>nul\r\n", bak, bak));
         s.push_str("  start \"\" \"%EXE%\"\r\n");
     }
-    s.push_str("  exit /b 1\r\n");
-    s.push_str(")\r\n");
+    s.push_str("exit /b 1\r\n");
+    s.push_str(":xcopy_ok\r\n");
     s.push_str(">>\"%LOG%\" echo [%DATE% %TIME%] 文件已覆盖：%DEST%\r\n");
     s.push_str(&format!("del /q \"{}\" >nul 2>nul\r\n", bak));
     if p.launch {
@@ -779,8 +792,16 @@ mod tests {
         let s = build_apply_script(&plan);
         assert!(s.contains("set \"PID=4321\""));
         assert!(s.contains("tasklist /FI \"PID eq %PID%\""));
-        assert!(s.contains("robocopy \"%STAGE%\" \"%DEST%\" /E /IS"));
-        assert!(s.contains("if errorlevel 8"));
+        // 复制必须用 xcopy：robocopy 脱离控制台时静默不拷文件（实测）
+        assert!(s.contains("xcopy \"%STAGE%\\*\" \"%DEST%\" /E /I /Y"));
+        assert!(!s.contains("robocopy"));
+        // xcopy 偶尔返回 4（句柄回收期），必须带重试
+        assert!(s.contains(":xcopy"));
+        assert!(s.contains("goto xcopy"));
+        assert!(s.contains("if %XC% lss 3"));
+        // 不能有会挂死的管道 find（脱离控制台时 find.exe 读不到 stdin）
+        assert!(!s.contains("| find "));
+        assert!(s.contains("findstr /C:\"%PID%\""));
         // launch=false 时不能出现启动命令（测试里不许真跑 exe）
         assert!(!s.contains("start \"\""));
     }
