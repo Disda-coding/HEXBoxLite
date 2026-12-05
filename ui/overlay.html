@@ -21,6 +21,8 @@
     display:none;flex-direction:column;gap:0;
     padding:9px 0 9px;
     animation:drop .42s var(--pop) both;
+    /* 卡片按 var(--card-scale) 缩放（见 overlay.js）；窗口高度是 Rust 按
+       原尺寸算的 272*scale，所以 head/src 不跟着 zoom，否则会顶出窗口。 */
   }
   @keyframes drop{
     0%{opacity:0;transform:translateY(-16px);}

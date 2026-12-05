@@ -167,6 +167,22 @@
     heroes.innerHTML = '';
   }
 
+  // 卡片视觉缩放：Rust 的 show_at() 把浮窗高度设为 272*scale（见 pipeline.rs）。
+  // 这里从窗口高度反推同一个 scale，**只改 CSS 呈现**，不参与识别/打分/定位。
+  // 为什么需要：卡片 CSS 写死 360×152px，但 4K 下窗口宽 2940px、720p 下只有 980px，
+  // 固定宽度会让 720p 四卡互相重叠、4K 留白过大。缩放到 scale 后卡片宽度
+  // 正好等于 Rust 算的 card_w=360*scale，与游戏里的卡对齐。
+  function cardScale() {
+    const h = window.innerHeight || window.outerHeight || 272;
+    return Math.min(3.0, Math.max(0.5, h / 272));
+  }
+  function applyCardScale() {
+    const s = cardScale();
+    document.documentElement.style.setProperty('--card-scale', s.toFixed(4));
+  }
+  applyCardScale();
+  window.addEventListener('resize', applyCardScale);
+
   let lastSig = '';
   function render(rec) {
     if (!rec || !rec.candidates || !rec.candidates.length) { dbg('render 收到空数据'); return; }
@@ -196,18 +212,27 @@
         if (i >= rec.layout.length) return;
         el.style.position = 'absolute';
         el.style.left = (rec.layout[i] * 100).toFixed(3) + '%';
-        el.style.transform = 'translateX(-50%)';
+        // 用 center top 为原点向下缩放：以中心为原点会把 4K 卡片上半截顶出窗口。
+        // 横向仍用 translateX(-50%) 锚在 layout 位置（游戏卡中心），语义不变。
+        el.style.transformOrigin = 'center top';
+        el.style.transform = 'translateX(-50%) scale(var(--card-scale, 1))';
         el.style.animation = 'none';
         el.style.top = '0';
       });
       row.style.position = 'relative';
       row.style.display = 'block';
-      // 卡片高度 152px：原来写 118px 会把 ResG 那一行裁掉半截
-      row.style.height = '152px';
+      // 行高随卡片一起缩，否则 4K 下 #src 会被卡片压住、720p 下留出空档
+      row.style.height = 'calc(152px * var(--card-scale, 1))';
     } else {
+      // 没有 layout 的兜底：flex 排版。这里改用 calc 宽度而非 transform，
+      // 让 flex 自己按缩放后的宽度分配间距，4K 下才不会挤在一起。
       row.style.display = 'flex';
       row.style.height = '';
-      Array.from(row.children).forEach((el) => { el.style.position = ''; el.style.left = ''; el.style.transform = ''; });
+      Array.from(row.children).forEach((el) => {
+        el.style.position = ''; el.style.left = ''; el.style.transform = '';
+        el.style.width = 'calc(360px * var(--card-scale, 1))';
+        el.style.height = 'calc(152px * var(--card-scale, 1))';
+      });
     }
     // 出装条停用：三选一时玩家要决定的是选哪个符文，装备胜率是干扰信息
     renderGear(null);
