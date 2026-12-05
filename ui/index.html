@@ -814,6 +814,9 @@ body{background:var(--paper);background-image:none;}
 }
 /* Hexdata 用松绿区分，两个来源一眼能分开 */
 #headHexdata{border-left-color:var(--pine);}
+/* PATCH 不是数据源，但和两源并排时同款徽章才对齐；用墨色区分语义 */
+.head-meta .src-badge.patch-badge{border-left-color:var(--ink-2);}
+.head-meta .src-badge.patch-badge b{font-size:10px;letter-spacing:.12em;}
 .head-meta .src-badge::before{content:none;}
 .head-meta .src-badge b{font-size:11px;font-weight:700;color:var(--ink-2);letter-spacing:.06em;}
 .head-meta .src-badge .ver{font-family:"Bahnschrift",monospace;font-style:normal;font-size:13px;font-weight:800;color:var(--ink);letter-spacing:0;}
@@ -1284,7 +1287,9 @@ table.roster td.nm{gap:9px;}
         <span id="headHeroMeta"></span>
       </div>
       <div class="head-meta">
-        <span>PATCH <b id="headPatch">--.--</b></span>
+        <span class="src-badge patch-badge" title="游戏当前版本">
+          <b>PATCH</b><i class="ver" id="headPatch">--.--</i>
+        </span>
         <span class="src-badge" id="headResg" title="ResG 数据版本">
           <b>ResG</b><i class="ver">—</i><i class="time">更新 —</i>
         </span>
