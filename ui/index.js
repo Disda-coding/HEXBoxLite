@@ -75,6 +75,35 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
 
+  /* ---------- 装备图标（推荐区与查询区共用） ----------
+     随包内置 PNG 优先（游戏内 ddragon 常超时），缺图回退 CDN，最后留一个空框。 */
+  const ddVer = () => ((state && state.catalog && state.catalog.patch) || '16.23') + '.1';
+  function itemIcon(id, name) {
+    const tip = esc(name || '');
+    if (!id) return `<i class="ic-empty" title="${tip}"></i>`;
+    const fb = `https://ddragon.leagueoflegends.com/cdn/${ddVer()}/img/item/${id}.png`;
+    return `<img src="icons/items/${id}.png" data-fb="${fb}" alt="" title="${tip}">`;
+  }
+  function bindIconFallback(root, textFallback) {
+    if (!root) return;
+    root.querySelectorAll('img[data-fb]').forEach((im) => {
+      const fail = () => {
+        const fb = im.getAttribute('data-fb');
+        if (fb) { im.removeAttribute('data-fb'); im.src = fb; return; }
+        if (!textFallback) { im.style.visibility = 'hidden'; return; }
+        // 两级都拿不到图（离线 / CDN 被挡）：退回文字，别留个空框让人以为没数据
+        const tip = im.getAttribute('title') || '';
+        const span = document.createElement('span');
+        span.className = 'ic-fb';
+        span.textContent = tip.split(' · ')[0] || '—';
+        span.title = tip;
+        im.replaceWith(span);
+      };
+      im.addEventListener('error', fail);
+      if (im.complete && im.naturalWidth === 0) fail();
+    });
+  }
+
   function fmtTime(v) {
     if (!v) return '刚刚';
     const d = new Date(v);
@@ -661,26 +690,28 @@
 
     // 按装备名合并成「同一条装备 × 两个信源」的对照行，而不是两源混排
     const byName = new Map();
-    const put = (name, side, wr, games, label) => {
+    const put = (name, side, wr, games, label, id) => {
       if (!name) return;
       const key = String(name).trim();
       if (!key) return;
       let r = byName.get(key);
-      if (!r) { r = { name: key, resg: null, hex: null }; byName.set(key, r); }
+      if (!r) { r = { name: key, id: null, resg: null, hex: null }; byName.set(key, r); }
+      // 图标要 id：两个源都带（ResG 的 it.id、HexBox 的 it.id），先到先得
+      if (id != null && r.id == null) r.id = id;
       const prev = r[side];
       // 同一件装备可能出现多次（出门 + 核心），保留有数值的那条
       if (!prev || (prev.wr == null && wr != null)) r[side] = { wr, games, label };
     };
     if (hbSrc !== 'hexbox') {
-      resg.forEach((it) => put(it.name, 'resg', it.wr, it.games, 'ResG'));
+      resg.forEach((it) => put(it.name, 'resg', it.wr, it.games, 'ResG', it.id));
     }
     if (hbSrc !== 'resg') {
       if (formula) {
-        (formula.starter || []).forEach((it) => put(it.name, 'hex', null, null, 'HexBox·出门'));
-        (formula.core || []).forEach((it) => put(it.name, 'hex', null, null, 'HexBox·核心'));
+        (formula.starter || []).forEach((it) => put(it.name, 'hex', null, null, 'HexBox·出门', it.id));
+        (formula.core || []).forEach((it) => put(it.name, 'hex', null, null, 'HexBox·核心', it.id));
       }
       if (destiny && destiny.items) {
-        destiny.items.forEach((it) => put(it.name, 'hex', it.wr, it.games, 'HexBox·天命'));
+        destiny.items.forEach((it) => put(it.name, 'hex', it.wr, it.games, 'HexBox·天命', it.id));
       }
     }
 
@@ -711,14 +742,17 @@
     if (!rows.length) html += '<div class="empty-hint">这个筛选下没有数据。</div>';
     rows.slice(0, 40).forEach((r, i) => {
       const tag = (r.hex && r.hex.label) || (r.resg && r.resg.label) || '';
+      // 装备一律用图标：名字挂 title（悬停可见），来源标签也并进 title
+      const tip = r.name + (tag ? ' · ' + tag : '');
       html += `<div class="hb-row"><span class="no">${String(i + 1).padStart(2, '0')}</span>` +
-        `<span class="nm" title="${esc(tag)}">${esc(r.name)}</span>` +
+        `<span class="nm" title="${esc(tip)}">${itemIcon(r.id, tip)}</span>` +
         cell(r.resg, dimResg, 'ResG 出装胜率') +
         cell(r.hex, dimHex, tag || 'HexBox 数据') +
         `</div>`;
     });
     html += '</div>';
     $('hbBuilds').innerHTML = html;
+    bindIconFallback($('hbBuilds'), true);
 
     // 右栏：天命局元数据 + 阶段 + 公式出装 chips
     let dhtml = '';
@@ -731,21 +765,30 @@
           `<span class="src"></span><span class="num">${pct2(s.wr)}<small>${fmtN2(s.games)}</small></span></div>`;
       });
       if (destiny.recommended_item) {
-        dhtml += `<div class="hb-sec">天命武器推荐</div><div class="hb-chip core">${esc(destiny.recommended_item.name)}</div>`;
+        const ri = destiny.recommended_item;
+        dhtml += `<div class="hb-sec">天命武器推荐</div><span class="hb-chip core">${itemIcon(ri.id, ri.name)}</span>`;
       }
     }
     if (formula) {
       dhtml += `<div class="hb-sec">HexBox 公式出装 · ${esc(formula.hero_name || '')}</div>`;
-      dhtml += `<div class="hb-note">出门：${(formula.starter || []).map((i) => `<span class="hb-chip">${esc(i.name)}</span>`).join('')}</div>`;
-      dhtml += `<div class="hb-note">核心：${(formula.core || []).map((i) => `<span class="hb-chip core">${esc(i.name)}</span>`).join('')}</div>`;
+      dhtml += `<div class="hb-note">出门：${(formula.starter || []).map((i) => `<span class="hb-chip">${itemIcon(i.id, i.name)}</span>`).join('')}</div>`;
+      dhtml += `<div class="hb-note">核心：${(formula.core || []).map((i) => `<span class="hb-chip core">${itemIcon(i.id, i.name)}</span>`).join('')}</div>`;
     }
     if (combos.length) {
       dhtml += `<div class="hb-sec">ResG 五件套 · 按胜率</div>`;
       combos.slice(0, 3).forEach((c) => {
-        dhtml += `<div class="hb-note">${(c.names || []).map(esc).join(' → ')} · <b>${pct2(c.wr)}</b> <small>${fmtN2(c.games)} 场</small></div>`;
+        // 五件套也走图标：一行图标 + 胜率，名字挂 title
+        const names = c.names || [];
+        const ids = c.ids || [];
+        const strip = (ids.length ? ids : names.map(() => null))
+          .map((id, k) => itemIcon(id, names[k]))
+          .join('<i class="arw">›</i>');
+        dhtml += `<div class="hb-note hb-combo" title="${esc(names.join(' → '))}">` +
+          `<span class="strip">${strip}</span><b>${pct2(c.wr)}</b><small>${fmtN2(c.games)} 场</small></div>`;
       });
     }
     $('hbDestiny').innerHTML = dhtml || '<div class="empty-hint">暂无 HexBox 数据。</div>';
+    bindIconFallback($('hbDestiny'), true);
   }
 
   async function initHexbox() {
@@ -1032,13 +1075,7 @@
         : (b.pr || 0) - (a.pr || 0)));
 
     // 装备图标：随包内置 PNG 优先（游戏内 ddragon 常超时），缺图回退 CDN，最后留一个空框
-    const ddVer = () => ((state && state.catalog && state.catalog.patch) || '16.23') + '.1';
-    const itemIcon = (id, name) => {
-      const tip = esc(name || '');
-      if (!id) return `<i class="ic-empty" title="${tip}"></i>`;
-      const fb = `https://ddragon.leagueoflegends.com/cdn/${ddVer()}/img/item/${id}.png`;
-      return `<img src="icons/items/${id}.png" data-fb="${fb}" alt="" title="${tip}">`;
-    };
+    // （itemIcon / bindIconFallback 已提到模块级，查询区也用同一套）
 
     // 第5件：五件套按购买顺序排一行图标，名字退成小字（一眼看差异，不用逐字读）
     const comboRow = (c, i) => {
@@ -1095,14 +1132,7 @@
     const list = $('itemList');
     list.innerHTML = html || '<div class="empty-hint">这个英雄还没出装数据。重新拉一次数据试试。</div>';
     // 图标兜底：内置 PNG 缺图 → CDN，再失败就留空框（不塌版）
-    list.querySelectorAll('img[data-fb]').forEach((im) => {
-      const fail = () => {
-        const fb = im.getAttribute('data-fb');
-        if (fb) { im.removeAttribute('data-fb'); im.src = fb; } else { im.style.visibility = 'hidden'; }
-      };
-      im.addEventListener('error', fail);
-      if (im.complete && im.naturalWidth === 0) fail();
-    });
+    bindIconFallback(list);
   }
 
   function qName(q) {

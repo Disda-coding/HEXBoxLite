@@ -1229,6 +1229,30 @@ table.roster td.nm{gap:9px;}
   .s8,.s7,.s5,.s4{grid-column:span 12;}
   .machine{grid-template-columns:190px minmax(0,1fr);}
 }
+
+/* ---- 英雄数据查询：装备一律用图标，名字挂 title（悬停可见） ---- */
+.hb-row .nm{display:flex;align-items:center;gap:6px;}
+.hb-row .nm img,.hb-row .nm .ic-empty,
+.hb-chip img,.hb-chip .ic-empty,
+.hb-combo .strip img,.hb-combo .strip .ic-empty{
+  width:30px;height:30px;flex:none;display:block;
+  border:1px solid rgba(23,19,14,.3);border-radius:3px;background:#f4f0ea;
+}
+.hb-row .nm .ic-empty,.hb-chip .ic-empty,.hb-combo .strip .ic-empty{
+  border-style:dashed;background:rgba(23,19,14,.05);
+}
+.hb-chip{
+  display:inline-flex;align-items:center;justify-content:center;
+  padding:3px;margin:2px 5px 2px 0;border-radius:4px;
+}
+.hb-combo{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0;}
+.hb-combo .strip{display:inline-flex;align-items:center;gap:2px;}
+.hb-combo .arw{font-style:normal;color:var(--ink-3);font-size:12px;padding:0 1px;}
+.hb-combo b{font-family:"Bahnschrift",monospace;font-size:13px;}
+.hb-combo small{color:var(--ink-3);}
+/* 图标两级都拿不到时的文字兜底（离线 / CDN 被挡） */
+.ic-fb{font-size:11px;font-weight:700;color:var(--ink-2);white-space:nowrap;}
+.hb-combo .strip .ic-fb{font-size:10px;font-weight:400;}
 </style>
 </head>
 <body>
