@@ -1399,9 +1399,23 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
     let full = capture::capture_rect(rx, ry, rw, rh)?;
     // 记一笔「整窗检测器刚刚跑过」：条带闸门靠这个时间决定什么时候必须放行全量检测
     state.engine.lock().unwrap().last_detector_at = Some(Instant::now());
-    let centers = {
+    let raw_centers = {
         let mut g = state.detector.lock().unwrap();
         g.as_mut().unwrap().centers(&full)?
+    };
+    let w = rw as f32;
+    // 检测器漏检兜底：选卡界面偶发只吐 1~2 个点（重抽动画、卡面偏暗、边缘卡被遮挡）。
+    // 两个已吐出的点是**真实卡位**，给出了准确的卡距和行高，据此按等距外推补齐
+    // 缺失的卡，再交给 pick_offer_row 挑最均匀的一排。旧代码 <3 点直接 return None，
+    // 而三等分兜底又依赖「隐藏海克斯」提示被 OCR 到，两道关卡叠加导致整轮全空
+    // （面板三个「空」、浮层不弹）。这是 18:24 实机四选一全空的直接原因。
+    let centers = if raw_centers.len() == 2 {
+        let anchors: Vec<(f32, f32)> = raw_centers.iter().map(|c| (c.0, c.1)).collect();
+        let ext = extrapolate_two_points(&anchors, w);
+        diag3(format!("检测器只吐 2 个卡位，按卡距外推补齐 {} 张", ext.len()));
+        ext
+    } else {
+        raw_centers.iter().map(|c| (c.0, c.1)).collect()
     };
     if centers.len() < 3 {
         diag3(format!("检测器只找到 {} 个卡位（需要 3 个），图 {}×{}", centers.len(), rw, rh));
@@ -1416,7 +1430,6 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
     // 从候选点里挑「间距均匀的一排卡」：检测器偶尔会多吐一两个噪点，直接取前几个会被带偏。
     // 海克斯大乱斗第 4 轮起一次给 4 张（实测检测器能稳定吐出 4 个中心），
     // 旧实现只找「等距三连」，第 4 张永远进不了 OCR —— 表现为「只认出 2~3 个」。
-    let w = rw as f32;
     let Some(centers) = pick_offer_row(&row, w) else {
         diag3(format!(
             "找不到等距的一排卡（{} 个候选点: {:?}）",
@@ -1595,6 +1608,54 @@ pub fn cluster_offer_row(centers: &[(f32, f32)], rh: f32) -> Vec<(f32, f32)> {
     }
     row.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     row
+}
+
+/// 检测器只吐出 2 个卡位时，用这两个真实锚点按等距外推补齐一排卡。
+///
+/// 两个点的 x 间距就是卡距 d，y 均值就是这一排的基线。海克斯选卡永远是
+/// 等距横排（3 张或 4 张），所以从这两个点向两侧按 d 补齐即可：
+///   · 若两点相邻（d ≈ 0.19w，4 卡布局）：补到 4 张；
+///   · 若两点隔一位（d ≈ 0.38w，3 卡/4 卡隔点）：先按 d/2 还原相邻卡距再补。
+/// 补齐后交给 [`pick_offer_row`] 做等距校验，落在屏幕外的点会被自然淘汰。
+pub fn extrapolate_two_points(centers: &[(f32, f32)], w: f32) -> Vec<(f32, f32)> {
+    if centers.len() != 2 || w <= 0.0 {
+        return centers.to_vec();
+    }
+    let mut p = centers.to_vec();
+    p.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let gap = (p[1].0 - p[0].0).abs();
+    if gap < w * 0.08 || gap > w * 0.9 {
+        return centers.to_vec();
+    }
+    let y = (p[0].1 + p[1].1) / 2.0;
+    // 4 卡相邻卡距约 0.19w；若实测间距接近两倍，说明检测器隔点吐的，还原成单卡距。
+    let step = if (gap - w * 0.38).abs() < (gap - w * 0.19).abs() { gap / 2.0 } else { gap };
+    if step < w * 0.08 || step > w * 0.35 {
+        return centers.to_vec();
+    }
+    // 以锚点为基准，向左右按 step 补齐，最多 4 张，且都留在画面内。
+    let mut xs: Vec<f32> = vec![p[0].0, p[1].0];
+    // 用 step 把两点之间也补成等距（隔点吐的情况）
+    let between = ((gap / step).round() as usize).saturating_sub(1);
+    for k in 1..=between {
+        xs.push(p[0].0 + step * k as f32);
+    }
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    while xs.len() < 4 {
+        let left = xs[0] - step;
+        let right = xs[xs.len() - 1] + step;
+        // 哪一侧更靠近画面中心就先补哪侧，避免单侧溢出
+        if left >= w * 0.02 && (right > w * 0.98 || left + right > w) {
+            xs.insert(0, left);
+        } else if right <= w * 0.98 {
+            xs.push(right);
+        } else if left >= w * 0.02 {
+            xs.insert(0, left);
+        } else {
+            break;
+        }
+    }
+    xs.into_iter().map(|x| (x, y)).collect()
 }
 
 /// 在「同一行的候选点」里挑出真正的一排卡（3 或 4 张）。
@@ -2217,6 +2278,32 @@ mod tests {
     #[test]
     fn three_cards_still_work() {
         assert_eq!(pick_offer_row(&row(&[540.0, 960.0, 1380.0]), 1920.0).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn two_detected_cards_are_extrapolated_to_full_row() {
+        // 18:24 实机四选一：检测器只吐出中间的 2 个卡位（间距约 0.19*2560），
+        // 旧逻辑 <3 点直接放弃，整轮全空。两个锚点应能补齐到 4 张并过等距校验。
+        let w = 2560.0;
+        let two = vec![(1020.0, 612.0), (1506.0, 612.0)]; // 间距 486 ≈ 0.19w
+        let ext = extrapolate_two_points(&two, w);
+        assert!(ext.len() >= 4, "应补齐到至少 4 张，实得 {}", ext.len());
+        let picked = pick_offer_row(&cluster_offer_row(&ext, 1440.0), w).unwrap();
+        assert_eq!(picked.len(), 4);
+        // 两个真实锚点必须原样保留在补齐结果里
+        assert!(picked.iter().any(|c| (c.0 - 1020.0).abs() < 1.0));
+        assert!(picked.iter().any(|c| (c.0 - 1506.0).abs() < 1.0));
+    }
+
+    #[test]
+    fn two_sparse_cards_are_extrapolated() {
+        // 检测器隔点吐出第 1、3 张（间距约 0.38w），应还原单卡距后补齐。
+        let w = 2560.0;
+        let two = vec![(540.0, 612.0), (1506.0, 612.0)]; // 间距 966 ≈ 0.38w
+        let ext = extrapolate_two_points(&two, w);
+        let picked = pick_offer_row(&cluster_offer_row(&ext, 1440.0), w).unwrap();
+        assert_eq!(picked.len(), 4);
+        assert!(picked.iter().any(|c| (c.0 - 540.0).abs() < 1.0));
     }
 
     #[test]
