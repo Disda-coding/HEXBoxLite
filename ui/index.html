@@ -65,12 +65,11 @@ body{
   background:repeating-linear-gradient(180deg,rgba(23,19,14,.14) 0 4px,transparent 4px 9px);
 }
 .brand{display:flex;align-items:center;gap:10px;padding:20px 18px 16px;border-bottom:1.5px solid rgba(23,19,14,.55);}
+/* 品牌标记直接用应用图标（ui/icons/app-icon.png，取自 src-tauri/icons/icon-128.png），
+   保证界面内 logo 与 exe/任务栏图标是同一张图，不再另画一套 "HL" 文字块。 */
 .mark{
-  width:36px;height:36px;flex:none;display:grid;place-items:center;
-  background:var(--ink);color:var(--paper);
-  font-family:"Bahnschrift","DIN Condensed",Impact,sans-serif;
-  font-size:16px;letter-spacing:.04em;transform:rotate(-3deg);
-  box-shadow:2px 2px 0 rgba(180,56,26,.75);
+  width:36px;height:36px;flex:none;display:block;
+  object-fit:contain;border-radius:8px;
 }
 .brand-txt b{
   display:block;font-family:"Bahnschrift",sans-serif;font-size:19px;letter-spacing:.01em;line-height:1;
@@ -741,9 +740,7 @@ body{background:var(--paper);background-image:none;}
 .side::after{display:none;}
 .brand{padding:6px 6px 13px;border-bottom:1px solid var(--line);margin-bottom:8px;}
 .mark{
-  width:30px;height:30px;border-radius:9px;transform:none;box-shadow:none;
-  background:linear-gradient(158deg,#c2461f,#8d2a10);color:#fff;
-  font-size:11px;letter-spacing:.02em;
+  width:30px;height:30px;border-radius:7px;
 }
 .brand-txt b{font-size:15px;letter-spacing:0;}
 .brand-txt small{margin-top:2px;font-size:9px;letter-spacing:.02em;color:var(--ink-3);}
@@ -1261,7 +1258,7 @@ table.roster td.nm{gap:9px;}
   <!-- ================= 侧栏 ================= -->
   <aside class="side">
     <div class="brand">
-      <div class="mark">HL</div>
+      <img class="mark" src="icons/app-icon.png" alt="HexLite">
       <div class="brand-txt">
         <b>HexLite</b>
         <small id="sideMeta">v0.1.0 · PATCH --.--</small>

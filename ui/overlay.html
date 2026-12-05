@@ -30,10 +30,13 @@
     100%{opacity:1;transform:translateY(0);}
   }
 
+  /* 识别信息（英雄 / 基线 / 轮次 / patch / 耗时）：放在卡片下方一行，
+     距卡片 8px、左对齐。原先挂在卡片左上角（负 margin 压在卡面上），
+     会让人误以为它是第一张卡的推荐结论。 */
   #head{
     align-self:flex-start;
     display:flex;align-items:center;gap:8px;
-    margin:0 0 -8px 14px;padding:1px 10px 1px 8px;
+    margin:8px 0 0 0;padding:1px 10px 1px 8px;
     background:var(--ink);color:#f3e9d3;
     font-size:10px;letter-spacing:.16em;
     position:relative;z-index:3;
@@ -231,8 +234,8 @@
 </head>
 <body>
   <div id="wrap">
-    <div id="head"></div>
     <div id="row"></div>
+    <div id="head"></div>
     <div id="gear"></div>
     <div id="src">ResG · Hexdata</div>
   </div>

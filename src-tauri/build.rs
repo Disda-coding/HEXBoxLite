@@ -11,5 +11,10 @@ fn main() {
     println!("cargo:rerun-if-changed=../ui/picker.html");
     println!("cargo:rerun-if-changed=../ui/picker.js");
     // 英雄头像随前端一起嵌进 exe；新增/替换头像后必须重新展开资源。
-    println!("cargo:rerun-if-changed-directory=../ui/icons");
+    println!("cargo:rerun-if-changed=../ui/icons");
+    // exe 的 Windows 资源图标由 tauri-build 在编译期嵌入（默认取 icons/icon.ico）。
+    // 这行不加的话，只换图标、不碰其它文件时 build script 不会重跑，
+    // 打出来的 exe 还是旧图标 —— 表现为「文件图标和界面里的不一样」。
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
 }
