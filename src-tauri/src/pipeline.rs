@@ -71,6 +71,9 @@ pub struct Engine {
     pub gear_geom: Option<(i32, i32, u32, u32)>,
     /// 出装窗高度（CSS px）：由页面实测内容上报，字体/DPI 不同也不会切字
     pub gear_h_css: f64,
+    /// 出装窗上一次下发的 game_scale：只有变化时才通知前端重设 zoom，
+    /// 否则识别循环每次定位都会触发一次前端重排（zoom + 重新量高），形成抖动。
+    pub gear_scale: f64,
     pub gear_sig: Option<u64>,
     pub last_gear_sync: Option<Instant>,
     /// 多帧置信度累计 + 目录确认门槛（对标 HexBox 边车协议）
@@ -126,6 +129,7 @@ impl Default for Engine {
             last_detector_at: None,
             gear_geom: None,
             gear_h_css: GEAR_H_CSS,
+            gear_scale: 0.0,
             gear_sig: None,
             last_gear_sync: None,
             tracker: crate::stability::Tracker::new(),
@@ -244,18 +248,32 @@ fn hide_gear(app: &tauri::AppHandle) {
 /// 窗口恢复鼠标穿透，不会挡住游戏里的点击。
 fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scale: f64) -> tauri::Result<()> {
     let Some(win) = gear_win(app) else { return Ok(()) };
-    let s = game_scale;
-    // 尺寸只跟屏幕 DPI 走，不跟游戏分辨率走：内容是按 CSS px 排的死尺寸，
-    // 窗口再乘 game_scale 只会让右侧多出一条空白。
+    // 尺寸跟着游戏 UI 一起缩放，但位置公式不变（右边缘仍贴 game_w - 6*scale）。
+    // 历史坑：以前只在窗口上乘 game_scale、CSS 内容不跟着放大，右侧就空出一条深色，
+    // 于是改成了死尺寸 237px —— 结果 2K/4K 下装备窗比游戏界面小一圈。
+    // 现在窗口乘 s，同时通知前端把内容 zoom 同一个 s（见 gear.js gear-scale），
+    // 两边同比例，不会再有空白。
+    let s = game_scale.clamp(0.5, 2.5);
     let dpr = win.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
-    let w = (GEAR_W_CSS * dpr).round() as u32;
-    // 高度取页面实测上报值（gear_fit），保证中文名与下内边距都不被裁切
+    let w = (GEAR_W_CSS * s * dpr).round() as u32;
+    // 高度取页面实测上报值（gear_fit 上报的是未缩放的 CSS 高度），再乘同一个 s
     let h_css = {
         let st = app.state::<Shared>();
         let e = st.engine.lock().unwrap();
         e.gear_h_css
     };
-    let h = (h_css * dpr).round() as u32;
+    let h = (h_css * s * dpr).round() as u32;
+    // 只有 scale 真的变了才通知前端重排；识别循环每秒会调多次，无条件 emit 会让
+    // 前端反复 zoom + 重新量高，画面抖。
+    {
+        let st = app.state::<Shared>();
+        let mut e = st.engine.lock().unwrap();
+        if (e.gear_scale - s).abs() > 0.001 {
+            e.gear_scale = s;
+            drop(e);
+            let _ = app.emit_to("gear", "gear-scale", s);
+        }
+    }
     let state = app.state::<Shared>();
     let (pinned, px, py, off_x, off_y) = {
         let st = state.settings.lock().unwrap();
@@ -276,6 +294,13 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
             oy + (60.0 * s).round() as i32 + off_y,
         )
     };
+    // 必须完整落在游戏客户区里：换分辨率后旧的 pin 坐标（或极端偏移）会落到游戏窗口外，
+    // 那部分区域被别的窗口盖住、也看不见。按 16:9 估游戏高度（game_client_rect 只给了宽）。
+    let gh = (1080.0 * s).round() as i32;
+    let max_x = (ox + game_w - w as i32).max(ox);
+    let max_y = (oy + gh - h as i32).max(oy);
+    let x = x.clamp(ox, max_x);
+    let y = y.clamp(oy, max_y);
     let geom = (x, y, w, h);
     {
         let e = state.engine.lock().unwrap();
@@ -299,9 +324,20 @@ fn show_gear_at(app: &tauri::AppHandle, ox: i32, oy: i32, game_w: i32, game_scal
 /// 固定像素高度在不同字体/DPI 下会把中文名或下内边距切掉，这里以页面实测为准。
 pub fn gear_fit(app: &tauri::AppHandle, h_css: f64) {
     let Some(win) = gear_win(app) else { return };
+    // 页面量到的是未缩放的 CSS 高度；物理尺寸再乘 game_scale，和 show_gear_at 保持一致
     let h_css = h_css.clamp(80.0, 260.0);
     let dpr = win.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
-    let h = (h_css * dpr).round() as u32;
+    let s = {
+        let st = app.state::<Shared>();
+        let e = st.engine.lock().unwrap();
+        if e.gear_scale > 0.01 {
+            e.gear_scale
+        } else {
+            1.0
+        }
+    };
+    let w = (GEAR_W_CSS * s * dpr).round() as u32;
+    let h = (h_css * s * dpr).round() as u32;
     {
         let st = app.state::<Shared>();
         let mut e = st.engine.lock().unwrap();
@@ -310,10 +346,9 @@ pub fn gear_fit(app: &tauri::AppHandle, h_css: f64) {
         }
         e.gear_h_css = h_css;
         if let Some(g) = e.gear_geom {
-            e.gear_geom = Some((g.0, g.1, g.2, h));
+            e.gear_geom = Some((g.0, g.1, w, h));
         }
     }
-    let w = (GEAR_W_CSS * dpr).round() as u32;
     let _ = win.set_size(tauri::PhysicalSize::new(w, h));
 }
 

@@ -10,6 +10,8 @@
     --mustard:#bd8a15;
     --up:#ff6b4a;
     --down:#57c06a;
+    /* 内容缩放系数，由 Rust 的 gear-scale 事件写入（= game_scale） */
+    --gs:1;
   }
   *{box-sizing:border-box;}
   html,body{
@@ -18,7 +20,14 @@
     user-select:none;cursor:none;
   }
   #box{
-    display:block;width:100%;height:100%;
+    display:block;
+    /* 内容缩放：Rust 按 game_scale 放大窗口，这里用 zoom 把内容同比例放大。
+       注意不要再写 width:calc(100%/gs) —— zoom 元素里的 100% 已经是「缩放后的
+       包含块」，再除一次就成了双重补偿，内容只占窗口的 1/scale（右侧留白、
+       图标挤在左边、中文名被裁）。直接 100% 即可得到视觉满窗。 */
+    width:100%;
+    height:100%;
+    zoom:var(--gs,1);
     padding:7px 9px 9px;
     background:rgba(11,9,7,.9);
     border-right:3px solid var(--mustard);

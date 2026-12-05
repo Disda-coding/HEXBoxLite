@@ -7,6 +7,17 @@
   const metaEl = document.getElementById('gMeta');
   const itsEl = document.getElementById('its');
   let lastSig = '';
+  // 内容缩放系数：Rust 按 game_scale 放大窗口，这里用同一个值 zoom 内容。
+  // 上报高度时要除以它 —— getBoundingClientRect 在 zoom 下返回的是放大后的值，
+  // Rust 侧会再乘一次 scale，不除就会越量越高。
+  let gs = 1;
+  function applyScale(v) {
+    const s = Math.min(2.5, Math.max(0.5, Number(v) || 1));
+    if (Math.abs(s - gs) < 0.001) return;
+    gs = s;
+    document.documentElement.style.setProperty('--gs', String(s));
+    requestAnimationFrame(fitToContent);
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
@@ -75,8 +86,9 @@
     const br = box.getBoundingClientRect();
     const ir = its.getBoundingClientRect();
     const pb = parseFloat(getComputedStyle(box).paddingBottom) || 9;
-    // +1 兜住亚像素取整，避免最后一行字被裁一条边
-    const need = Math.ceil(ir.bottom - br.top + pb) + 1;
+    // +1 兜住亚像素取整，避免最后一行字被裁一条边。
+    // 除以 gs：页面是 zoom 过的，量到的是放大后的高度，Rust 会再乘 scale。
+    const need = (Math.ceil(ir.bottom - br.top + pb) + 1) / gs;
     try { T.core.invoke('gear_fit', { h: need }); } catch (e) {}
   }
 
@@ -93,7 +105,7 @@
     // need：内容自然高度（图标区底边到面板顶 + 下内边距），用来定窗口高度
     const br = box.getBoundingClientRect();
     const ir = its.getBoundingClientRect();
-    const need = Math.ceil(ir.bottom - br.top) + 9;
+    const need = (Math.ceil(ir.bottom - br.top) + 9) / gs;
     const msg = `gear-geom[${tag}] inner=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`
       + ` box=${box.offsetWidth}x${box.offsetHeight} scrollH=${box.scrollHeight}`
       + ` its=${its.offsetWidth}x${its.offsetHeight} line=${its.scrollWidth} need=${need}`;
@@ -111,5 +123,10 @@
       render(p);
     });
     T.event.listen('gear-clear', () => clear());
+    // 窗口尺寸随游戏分辨率变化时，Rust 下发新的缩放系数（只在变化时发一次）
+    T.event.listen('gear-scale', (ev) => {
+      const v = typeof ev.payload === 'string' ? parseFloat(ev.payload) : Number(ev.payload);
+      applyScale(v);
+    });
   }
 })();
