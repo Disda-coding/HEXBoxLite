@@ -67,7 +67,7 @@
     return 'bad';
   }
 
-  function ticket(c, heroName) {
+  function ticket(c, heroName, heroBase) {
     const q = quality(c.quality);
 
     if (!c.matched) {
@@ -93,15 +93,22 @@
     //   ▲/▼   = **本英雄**带这个符文 − 这个英雄自己的基线（顶栏有「基线 xx.x%」）
     // 所以「全网胜率比隔壁低却是红色」是正常的：那个符文在这个英雄身上远高于基线。
     //
-    // 箭头必须取**未收缩**的 hero_delta_raw。不能用 hero_delta：它按样本量收缩
-    // （raw × n/(n+16000)），而每张卡样本量不同 → 收缩系数不同 → 同一局里会反推出
-    // 三个不同的基线（实测德莱文：0.19 / 0.73 / 0.45 → 反推 48.0% / 50.7% / 51.9%，
-    // 而顶栏只有一个 51.7%）。收缩值只用于打分排序，鼠标悬停能看到。
-    const d = c.hero_delta_raw;
+    // 箭头取「屏幕上显示的那两个数之差」，不是原始差值直接取整 —— 否则用户心算
+    // 会对不上：hero 52.14% / base 51.66% 时原始差 0.48 → 显示 0.5，但屏幕上
+    // 52.1 − 51.7 = 0.4。先各自按显示精度取整再相减，51.7 → 52.1 永远是 +0.4。
+    //
+    // 也不能用 hero_delta：它按样本量收缩（raw × n/(n+16000)），每张卡样本量不同
+    // → 收缩系数不同 → 同一局里会反推出三个不同的基线（实测德莱文 0.19 / 0.73 /
+    // 0.45 → 反推 48.0% / 50.7% / 51.9%，而顶栏只有一个 51.7%）。收缩值只用于
+    // 打分排序，鼠标悬停箭头能看到。
+    const shown = (v) => Math.round(v * 1000) / 10; // 0.5210 → 52.1
+    const d = (c.hero_wr != null && heroBase != null)
+      ? shown(c.hero_wr) - shown(heroBase)
+      : (c.hero_delta_raw == null ? null : c.hero_delta_raw * 100);
     const shrunk = c.hero_delta;
     const tip = shrunk == null ? ''
       : `打分用收缩值 ${shrunk >= 0 ? '+' : '−'}${Math.abs(shrunk * 100).toFixed(1)}（${c.delta_source || '—'}${c.delta_note ? ' · ' + c.delta_note : ''}）`;
-    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(tip)}">${d >= 0 ? '▲' : '▼'}${Math.abs(d * 100).toFixed(1)}</i>`;
+    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(tip)}">${d >= 0 ? '▲' : '▼'}${Math.abs(d).toFixed(1)}</i>`;
     const heroWr = c.hero_wr == null ? '' : `本英雄 ${pct(c.hero_wr)}`;
     // 这一行可用宽度只有 ~289px（360px 卡 − 内边距 − 39px 缩进），量过预算：
     // 「全网 51.8%」+「▲0.4」+「本英雄 52.1% · 8.6 万局」会撑破。
@@ -156,7 +163,7 @@
   function render(rec) {
     if (!rec || !rec.candidates || !rec.candidates.length) { dbg('render 收到空数据'); return; }
     // 内容没变就不重绘（防止轮询反复重绘造成闪烁）
-    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.hero_delta_raw == null ? null : Math.round(c.hero_delta_raw * 1000), c.raw_text, Math.round((c.match_score == null ? 100 : c.match_score))])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.items || []).length;
+    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.hero_delta_raw == null ? null : Math.round(c.hero_delta_raw * 1000), c.raw_text, Math.round((c.match_score == null ? 100 : c.match_score))])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.hero_base == null ? '' : rec.hero_base) + '|' + (rec.items || []).length;
     if (sig === lastSig) return;
     const first = !lastSig;
     lastSig = sig;
@@ -173,7 +180,7 @@
       `<i>${esc(rec.patch || '')}</i>` +
       `<i>${rec.elapsed_ms ? rec.elapsed_ms.toFixed(0) + 'ms' : ''}</i>`;
 
-    row.innerHTML = cands.map((c) => ticket(c, rec.hero_name)).join('');
+    row.innerHTML = cands.map((c) => ticket(c, rec.hero_name, rec.hero_base)).join('');
     // 按检测器给出的真实中心定位（3 张、4 张都不等距，flex space-between 会让中间那张偏）
     if (rec.layout && rec.layout.length >= 2) {
       const cards = Array.from(row.children);

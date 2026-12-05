@@ -400,7 +400,7 @@
         out.textContent = (dc.message || '启动时自动查新 · 还没检查') + (dc.checked_at ? ' · ' + dc.checked_at : '');
         el.title = (dc.remote_resg || dc.remote_hexdata)
           ? `远端 ResG ${dc.remote_resg || '—'} / Hexdata ${dc.remote_hexdata || '—'}\n本地目录 ${(c && c.generated_at) || '—'}`
-          : '启动时自动比对两个统计源的版本，不一致就重建目录并立即生效';
+          : '两个源的版本对不上，就重建目录';
       }
     }
 
@@ -496,7 +496,7 @@
     if (!word) return;
 
     let w = '还没查过';
-    let s = '点「查一下」看有没有新版本；包会先验 minisign 签名再装。';
+    let s = '点一下，看有没有新版。';
     let hot = false;
     let fine = false;
     let pct = 0;
@@ -529,7 +529,7 @@
         break;
       case 'ready':
         w = '包已下载并验签';
-        s = '点「重启并安装」，程序会自己换文件再起来。';
+        s = '点一下，我换完文件自己起来。';
         fine = true;
         canInstall = true;
         pct = 100;
@@ -987,11 +987,16 @@
               ? ' · 双重差分'
               : r.delta_source === 'resg-shrunk' ? ' · 收缩' : '';
             const evNote = r.delta_note ? ' · ' + r.delta_note : '';
-            // 用未收缩的 hero_delta_raw：它才等于「本英雄 − 基线」，和旁边那个胜率自洽。
-            // hero_delta 是按样本量收缩后的值，只用于打分排序。
-            const why = r.hero_delta_raw == null ? ''
-              : r.hero_delta_raw > 0.005 ? `本英雄 +${(r.hero_delta_raw * 100).toFixed(1)}`
-              : r.hero_delta_raw < -0.005 ? `本英雄 −${(Math.abs(r.hero_delta_raw) * 100).toFixed(1)}`
+            // 和浮窗同口径：用「屏幕上显示的那两个数之差」。先各自按显示精度取整再相减，
+            // 保证心算能对上（基线 51.7 → 本英雄 52.1 永远是 +0.4）。不用 hero_delta：
+            // 它按样本量收缩，只该用于打分排序。
+            const shown = (v) => Math.round(v * 1000) / 10;
+            const dd = (r.hero_wr != null && r.hero_base != null)
+              ? shown(r.hero_wr) - shown(r.hero_base)
+              : (r.hero_delta_raw == null ? null : r.hero_delta_raw * 100);
+            const why = dd == null ? ''
+              : dd > 0.05 ? `本英雄 +${dd.toFixed(1)}`
+              : dd < -0.05 ? `本英雄 −${Math.abs(dd).toFixed(1)}`
               : '和平均持平';
             const whyFull = why + evSrc + evNote;
             return (
@@ -1378,7 +1383,10 @@
         if (!window.__pkHint) {
           window.__pkHint = 1;
           $('debugOut').textContent =
-            `选人浮层连不上客户端：${p.error}\n客户端以管理员运行，HexLite 需要同等权限。启动时会自动请求提权；若刚才取消了 UAC，可点「以管理员重启」重试。`;
+            `选人浮层连不上客户端：${p.error}\n` +
+            `客户端是管理员开的，我也要。\n` +
+            `启动时会自动提权。\n` +
+            `刚才取消了？点「以管理员重启」。`;
         }
       } else {
         $('btnAdmin').style.display = 'none';
