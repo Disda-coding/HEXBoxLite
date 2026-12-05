@@ -33,6 +33,10 @@ pub struct CandidateView {
     /// 收缩值只该用于**打分排序**（低样本不该因极端胜率虚高），展示必须用原始差值。
     #[serde(default)]
     pub hero_delta_raw: Option<f64>,
+    /// 上面那个差值的显著性 z 值（差值 / 抽样标准误）。|z| < 2 视为与基线无差别，
+    /// 界面改显示灰色「≈」而不是红绿箭头。样本量为 0 时没有值。
+    #[serde(default)]
+    pub hero_delta_z: Option<f64>,
     /// 该英雄的整体胜率（基线），界面用来对照 `hero_wr`
     #[serde(default)]
     pub hero_base: Option<f64>,
@@ -191,6 +195,24 @@ fn raw_delta(hero_wr: Option<f64>, base: Option<f64>) -> Option<f64> {
     }
 }
 
+/// 「本英雄 − 基线」的显著性 z 值 = 差值 / 抽样标准误。
+///
+/// 标准误按该符文在本英雄下的样本算：`SE = √(p(1−p)/n)`。|z| < 2 时这个差值和
+/// 「没有差别」在统计上区分不开 —— 实测德莱文「属性叠属性！」+0.44% / 13,236 局
+/// 只有 z = +1.0，而「急急小子」−4.59% / 3,771 局是 z = −5.6。
+/// 界面在 |z| < 2 时不该用红绿箭头暗示方向，改显示灰色「≈」。
+fn delta_z(hero_wr: Option<f64>, base: Option<f64>, games: Option<u64>) -> Option<f64> {
+    let (w, b, n) = (hero_wr?, base?, games?);
+    if n == 0 {
+        return None;
+    }
+    let se = (w * (1.0 - w) / n as f64).sqrt();
+    if se <= 0.0 {
+        return None;
+    }
+    Some((w - b) / se)
+}
+
 /// 全局基础分：优先 hexdata 综合评分；否则由胜率线性映射（0.5→50, 0.6→90）
 ///
 /// 只来自官方名单、社区站没统计的条目给中性 50 分：认得出名字，但不假装有结论。
@@ -251,6 +273,7 @@ pub fn rank_all(catalog: &Catalog, hero_id: u64, limit: usize) -> Vec<CandidateV
             hero_games: ev.hero_games,
             hero_delta: ev.hero_delta,
             hero_delta_raw: raw_delta(ev.hero_wr, hero_baseline(catalog, Some(hero_id))),
+            hero_delta_z: delta_z(ev.hero_wr, hero_baseline(catalog, Some(hero_id)), ev.hero_games),
             hero_base: hero_baseline(catalog, Some(hero_id)),
             matched: true,
             raw_text: String::new(),
@@ -295,6 +318,7 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                     hero_games: ev.hero_games,
                     hero_delta: ev.hero_delta,
                     hero_delta_raw: raw_delta(ev.hero_wr, hero_baseline(catalog, opts.hero_id)),
+                    hero_delta_z: delta_z(ev.hero_wr, hero_baseline(catalog, opts.hero_id), ev.hero_games),
                     hero_base: hero_baseline(catalog, opts.hero_id),
                     matched: true,
                     raw_text: String::new(),
@@ -320,6 +344,7 @@ pub fn recommend(catalog: &Catalog, slots: Vec<Option<usize>>, opts: &Options) -
                 hero_games: None,
                 hero_delta: None,
                 hero_delta_raw: None,
+                hero_delta_z: None,
                 hero_base: hero_baseline(catalog, opts.hero_id),
                 matched: false,
                 raw_text: String::new(),
@@ -373,5 +398,48 @@ pub fn fill_raw(rec: &mut Recommendation, raws: &[(String, f64)]) {
             c.raw_text = t.clone();
             c.match_score = *s;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{delta_z, raw_delta};
+
+    /// 显著性门槛 |z| < 2：用德莱文的真实样本钉住。
+    /// 「属性叠属性！」+0.44% / 13,236 局 → z ≈ +1.0，必须标灰（不给方向）；
+    /// 「急急小子」−4.59% / 3,771 局 → z ≈ −5.6，必须给方向。
+    #[test]
+    fn z_matches_real_draven_samples() {
+        let base = 0.5166;
+        let bee = delta_z(Some(0.5210), Some(base), Some(13_236)).unwrap();
+        let rush = delta_z(Some(0.4707), Some(base), Some(3_771)).unwrap();
+        assert!((bee - 1.01).abs() < 0.05, "bee z = {}", bee);
+        assert!((rush + 5.65).abs() < 0.3, "rush z = {}", rush);
+        assert!(bee.abs() < 2.0, "不显著，应标灰");
+        assert!(rush.abs() >= 2.0, "显著，应给方向");
+    }
+
+    #[test]
+    fn z_is_none_without_samples_or_sides() {
+        assert!(delta_z(Some(0.52), Some(0.51), Some(0)).is_none());
+        assert!(delta_z(None, Some(0.51), Some(100)).is_none());
+        assert!(delta_z(Some(0.52), None, Some(100)).is_none());
+        assert!(delta_z(Some(0.52), Some(0.51), None).is_none());
+    }
+
+    /// 胜率恰好 0 或 1 时标准误为 0，不能除出 inf / NaN 污染界面。
+    #[test]
+    fn z_guards_zero_standard_error() {
+        assert!(delta_z(Some(1.0), Some(0.5), Some(100)).is_none());
+        assert!(delta_z(Some(0.0), Some(0.5), Some(100)).is_none());
+    }
+
+    #[test]
+    fn raw_delta_is_none_when_either_side_missing() {
+        // 0.52 − 0.51 在 f64 里是 0.010000000000000009，不能用 assert_eq 比精确值
+        let d = raw_delta(Some(0.52), Some(0.51)).unwrap();
+        assert!((d - 0.01).abs() < 1e-12, "d = {}", d);
+        assert_eq!(raw_delta(None, Some(0.51)), None);
+        assert_eq!(raw_delta(Some(0.52), None), None);
     }
 }

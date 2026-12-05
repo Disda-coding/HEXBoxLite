@@ -106,9 +106,16 @@
       ? shown(c.hero_wr) - shown(heroBase)
       : (c.hero_delta_raw == null ? null : c.hero_delta_raw * 100);
     const shrunk = c.hero_delta;
+    const z = c.hero_delta_z;
+    // |z| < 2：这个差值和「没有差别」在统计上区分不开（属性叠属性 +0.4 只有 1.0 倍
+    // 标准误），用红绿箭头暗示方向是骗人，改灰色「≈」。数值仍然显示，只是不给方向。
+    const flat = z != null && Math.abs(z) < 2;
     const tip = shrunk == null ? ''
-      : `打分用收缩值 ${shrunk >= 0 ? '+' : '−'}${Math.abs(shrunk * 100).toFixed(1)}（${c.delta_source || '—'}${c.delta_note ? ' · ' + c.delta_note : ''}）`;
-    const dTag = d == null ? '' : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(tip)}">${d >= 0 ? '▲' : '▼'}${Math.abs(d).toFixed(1)}</i>`;
+      : `打分用收缩值 ${shrunk >= 0 ? '+' : '−'}${Math.abs(shrunk * 100).toFixed(1)}（${c.delta_source || '—'}${c.delta_note ? ' · ' + c.delta_note : ''}）`
+        + (z == null ? '' : ` · 差值仅 ${Math.abs(z).toFixed(1)} 倍标准误${flat ? '，统计上与基线无差别' : ''}`);
+    const dTag = d == null ? ''
+      : flat ? `<i class="flat" title="${esc(tip)}">≈${Math.abs(d).toFixed(1)}</i>`
+        : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(tip)}">${d >= 0 ? '▲' : '▼'}${Math.abs(d).toFixed(1)}</i>`;
     const heroWr = c.hero_wr == null ? '' : `本英雄 ${pct(c.hero_wr)}`;
     // 这一行可用宽度只有 ~289px（360px 卡 − 内边距 − 39px 缩进），量过预算：
     // 「全网 51.8%」+「▲0.4」+「本英雄 52.1% · 8.6 万局」会撑破。
@@ -163,7 +170,7 @@
   function render(rec) {
     if (!rec || !rec.candidates || !rec.candidates.length) { dbg('render 收到空数据'); return; }
     // 内容没变就不重绘（防止轮询反复重绘造成闪烁）
-    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.hero_delta_raw == null ? null : Math.round(c.hero_delta_raw * 1000), c.raw_text, Math.round((c.match_score == null ? 100 : c.match_score))])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.hero_base == null ? '' : rec.hero_base) + '|' + (rec.items || []).length;
+    const sig = JSON.stringify(rec.candidates.map((c) => [c.slot, c.name, c.rank, Math.round(c.score * 10), c.hero_wr, c.hero_delta_raw == null ? null : Math.round(c.hero_delta_raw * 1000), c.hero_delta_z == null ? null : Math.round(c.hero_delta_z * 10), c.raw_text, Math.round((c.match_score == null ? 100 : c.match_score))])) + '|' + rec.round + '|' + rec.hero_name + '|' + (rec.hero_base == null ? '' : rec.hero_base) + '|' + (rec.items || []).length;
     if (sig === lastSig) return;
     const first = !lastSig;
     lastSig = sig;

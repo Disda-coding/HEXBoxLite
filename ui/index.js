@@ -994,7 +994,10 @@
             const dd = (r.hero_wr != null && r.hero_base != null)
               ? shown(r.hero_wr) - shown(r.hero_base)
               : (r.hero_delta_raw == null ? null : r.hero_delta_raw * 100);
+            // |z| < 2：差值和「没有差别」统计上区分不开，不给方向
+            const flat = r.hero_delta_z != null && Math.abs(r.hero_delta_z) < 2;
             const why = dd == null ? ''
+              : flat ? `本英雄 ≈${dd >= 0 ? '+' : '−'}${Math.abs(dd).toFixed(1)}（不显著）`
               : dd > 0.05 ? `本英雄 +${dd.toFixed(1)}`
               : dd < -0.05 ? `本英雄 −${Math.abs(dd).toFixed(1)}`
               : '和平均持平';
