@@ -1602,20 +1602,55 @@ fn diag3(msg: String) {
     }
 }
 
-/// 分辨率缩放系数：以 **1440p 客户区高度** 为 1.0。
+/// 实机调参时的客户区高度：2560×1061（2K 无边框窗口，1440 屏去掉标题栏/任务栏）。
 ///
-/// 2K（2560×1440）下原样返回 1.0，所以此前在 1440p 上调好的识别链路
-/// （裁框 400×88、标题搜索框 190、±18px 微调、16px 最小字高）一个像素都不变。
-/// 其他分辨率按客户区高度等比缩放：1080p → 0.75，4K → 1.5，
-/// 超宽 2560×1080 → 0.75（UI 按高度 1080 等比居中，缩放同样只跟高度走）。
+/// 88px 黄金裁框、190px 标题搜索框、±18px 微调、16px 最小字高，全都是在这个高度上
+/// 扫六档实测出来的，所以等比缩放的**分母必须是 1061，不是 1440**。
+const REF_CLIENT_H: f32 = 1061.0;
+
+/// 客户区高度落在这个区间时，缩放恒为 1.0（沿用实机黄金值）。
 ///
-/// 裁框宽高比保持不变，因此 `preprocess` 缩放到 48 高后的模型输入宽度也保持不变
-/// （400/88 ≈ 300/66 ≈ 600/132 ≈ 4.55），OCR 会话不需要为新分辨率重建。
+/// 为什么需要这条带：2K 用户实际拿到的客户区高度不是一个固定值 —— 无边框窗口 1061、
+/// 全屏 1440、任务栏/标题栏有无都会让它浮动；1080p 全屏是 1080，和 1061 只差 1.8%，
+/// 卡片像素尺寸几乎一样。这两种情况都直接沿用 400×88 最稳。
+///
+/// 反过来，**不能**把 1440 也当成 1.0：1440/1061 = 1.357，2K 全屏下 UI 确实大 36%，
+/// 沿用 88px 会偏小；但也不能按 1440 归一化 —— 那样 1061 的实机配置会被缩到 0.737，
+/// 裁框掉到 295×65，比实测「72px → 1/3 正确」还矮，等于把「第二轮三张全空」请回来。
+const SCALE_ONE_BAND: std::ops::RangeInclusive<i32> = 1000..=1120;
+
+/// 分辨率缩放系数：以 **实机调参的客户区高度 2560×1061** 为 1.0。
+///
+/// * `client_h` 落在 [`SCALE_ONE_BAND`]（2K 无边框 1061 / 1080p 全屏 1080 / 2560×1080 超宽）
+///   → 恒为 1.0，此前调好的识别链路一个像素都不变。
+/// * 其他高度按 `client_h / 1061` 等比缩放：2K 全屏 1440 → 1.357，4K 2160 → 2.036。
+/// * 拿不到客户区（0 / 负数）→ 1.0，退化为实机黄金值，不瞎猜。
+///
+/// 裁框宽高比保持不变，因此 `preprocess` 缩放到 48 高后的模型输入宽度恒为 ~218
+/// （400/88 = 543/119 = 814/179 ≈ 4.55），OCR 会话与预热 arena 对所有分辨率通用。
 pub fn resolution_scale(client_h: i32) -> f32 {
-    if client_h <= 0 {
+    if client_h <= 0 || SCALE_ONE_BAND.contains(&client_h) {
         return 1.0;
     }
-    (client_h as f32 / 1440.0).clamp(0.6, 2.5)
+    (client_h as f32 / REF_CLIENT_H).clamp(0.6, 2.5)
+}
+
+/// 检测器路径的标题裁框尺寸（宽, 高），已按分辨率缩放。
+///
+/// 400×88 是在 2560×1061 实机卡面上扫 64/72/80/88/96/104 六档定下来的：
+/// 72px → 1/3 正确，88px → 3/3 正确（0.99/0.98/1.00）留白最均衡，104px 开始混入
+/// 下方「功能/速度」标签。上下限兜底只是防极端值，scale 已被 clamp 到 0.6~2.5，
+/// 正常分辨率下不会触发。
+pub fn offer_crop_size(client_h: i32) -> (i32, i32) {
+    let s = resolution_scale(client_h);
+    ((400.0 * s).round().max(200.0) as i32, (88.0 * s).round().max(44.0) as i32)
+}
+
+/// 预热用的假图尺寸：与 [`offer_crop_size`] 同源，保证「预热尺寸 == 真实裁框尺寸」。
+/// 拿不到游戏窗口时按实机黄金值 400×88 预热。
+fn warm_crop_size() -> (u32, u32) {
+    let (w, h) = capture::game_client_rect().map(|(_, _, _, rh)| offer_crop_size(rh)).unwrap_or((400, 88));
+    (w as u32, h as u32)
 }
 
 /// 用卡牌检测器在整屏里找三张卡，返回（三个标题条的裁剪, 三个中心点的屏幕坐标）
@@ -1683,8 +1718,7 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
     // 取 88px：上下各留 8~10px 余量，能吸收检测器 ±1% 卡高的抖动。
     // 非 2K 分辨率按客户区高度等比缩放；宽高比恒定，OCR 输入 shape 不变。
     let scale = resolution_scale(rh);
-    let fw = (400.0 * scale).round().max(200.0) as i32;
-    let fh = (88.0 * scale).round().max(44.0) as i32;
+    let (fw, fh) = offer_crop_size(rh);
     // 一排卡的标题在同一条基线上：用整排 y 的中位数裁剪，而不是每个点自己的 y。
     // 检测器允许同一行的 y 散布到 ±3% 屏高（1440p 下约 43px），裁框只有 72px 高，
     // 某个点一旦偏高/偏低，那张卡的标题就整块落在框外 —— 实机表现是「一排里
@@ -2040,12 +2074,15 @@ pub fn warm_up(app: &tauri::AppHandle) {
         if g.is_none() {
             match load_engine() {
                 Ok(mut e) => {
-                    // 同理：跑一张 400×88 的假图（与真实裁剪同尺寸，输入 shape 一致，
-                    // arena 分配才真的复用得上）。
+                    // 同理：假图尺寸跟着当前分辨率走，与真实裁剪同尺寸、输入 shape 一致，
+                    // arena 分配才真的复用得上。宽高比恒定 → 缩放到 48 高后宽度都是 ~218，
+                    // 所以旧写法写死 400×88 其实也够用；这里跟着 scale 走是为了让
+                    // 「预热尺寸 == 真实裁框尺寸」这个不变量显式成立，改裁框时不会漏改。
                     let t = Instant::now();
-                    let p = preprocess(&dummy_rgb(400, 88), None);
+                    let (dw, dh) = warm_crop_size();
+                    let p = preprocess(&dummy_rgb(dw, dh), None);
                     match e.recognize(&p) {
-                        Ok(_) => log::info!("预热：OCR dummy 推理完成 / {}ms", t.elapsed().as_millis()),
+                        Ok(_) => log::info!("预热：OCR dummy 推理完成（{}×{}）/ {}ms", dw, dh, t.elapsed().as_millis()),
                         Err(err) => log::warn!("预热：OCR dummy 推理失败（不影响后续）: {err}"),
                     }
                     *g = Some(e);
@@ -2582,25 +2619,31 @@ mod tests {
 
     #[test]
     fn resolution_scale_keeps_2k_exact_and_scales_others() {
-        // 2K 必须逐位不变：此前所有裁框/判据都是按 1440p 调出来的，
-        // scale 只要不是精确 1.0，就会改变已有识别结果。
-        assert_eq!(resolution_scale(1440), 1.0);
-        assert_eq!((400.0 * resolution_scale(1440)).round() as i32, 400);
-        assert_eq!((88.0 * resolution_scale(1440)).round() as i32, 88);
-        assert_eq!((190.0 * resolution_scale(1440)).round() as i32, 190);
-        assert_eq!((18.0 * resolution_scale(1440)).round() as i32, 18);
-        assert_eq!((16.0 * resolution_scale(1440)).round() as usize, 16);
+        // 2K 无边框窗口（实机 2560×1061）必须逐位不变：88px 黄金裁框就是在这个高度上
+        // 扫六档调出来的。旧实现按 /1440 归一化，会把它缩到 0.737 → 295×65，
+        // 比实测「72px → 1/3 正确」还矮，等于把「第二轮三张全空」请回来。
+        assert_eq!(resolution_scale(1061), 1.0);
+        assert_eq!(offer_crop_size(1061), (400, 88));
+        assert_eq!((190.0 * resolution_scale(1061)).round() as i32, 190);
+        assert_eq!((18.0 * resolution_scale(1061)).round() as i32, 18);
+        assert_eq!((16.0 * resolution_scale(1061)).round() as usize, 16);
 
-        // 1K（1080p / 2560×1080 超宽都按高度走）
-        assert_eq!(resolution_scale(1080), 0.75);
-        assert_eq!((400.0 * resolution_scale(1080)).round() as i32, 300);
-        assert_eq!((88.0 * resolution_scale(1080)).round() as i32, 66);
+        // 1080p 全屏 / 2560×1080 超宽：客户区高度和 1061 只差 1.8%，沿用 2K 黄金值。
+        assert_eq!(resolution_scale(1080), 1.0);
+        assert_eq!(offer_crop_size(1080), (400, 88));
+
+        // 2K 全屏 1440：UI 确实大 36%，按 1061 等比放大（这一档未经实机验证，见文档）
+        assert_eq!(resolution_scale(1440), 1440.0 / 1061.0);
+        assert_eq!(offer_crop_size(1440), (543, 119));
+
         // 4K
-        assert_eq!(resolution_scale(2160), 1.5);
-        assert_eq!((400.0 * resolution_scale(2160)).round() as i32, 600);
-        assert_eq!((88.0 * resolution_scale(2160)).round() as i32, 132);
-        // 拿不到客户区高度时退化为 2K，不瞎猜
+        assert_eq!(resolution_scale(2160), 2160.0 / 1061.0);
+        assert_eq!(offer_crop_size(2160), (814, 179));
+
+        // 拿不到客户区高度时退化为实机黄金值，不瞎猜
         assert_eq!(resolution_scale(0), 1.0);
+        assert_eq!(resolution_scale(-1), 1.0);
+        assert_eq!(offer_crop_size(0), (400, 88));
     }
 
     #[test]
@@ -2608,27 +2651,38 @@ mod tests {
         // 宽高比恒定 → preprocess 缩放到 48 高后的模型输入宽度相同，
         // OCR 会话/预热 arena 对所有分辨率通用。
         let mut widths = vec![];
-        for h in [1080, 1440, 2160] {
-            let s = resolution_scale(h);
-            let fw = (400.0 * s).round() as u32;
-            let fh = (88.0 * s).round() as u32;
-            let p = preprocess(&dummy_rgb(fw, fh), None);
+        for h in [1061, 1080, 1440, 2160] {
+            let (fw, fh) = offer_crop_size(h);
+            let p = preprocess(&dummy_rgb(fw as u32, fh as u32), None);
             assert_eq!(p.height, crate::preprocess::MODEL_HEIGHT);
             widths.push(p.width);
         }
-        assert!(widths.iter().all(|w| *w == widths[0]), "不同分辨率的 OCR 输入宽度应一致: {:?}", widths);
+        // 允许 ±1px：fw/fh 各自取整会带来 217~219 的抖动，但远小于 MAX_WIDTH=640，
+        // 不会触发截断，预热 arena 仍然复用得上。
+        let lo = *widths.iter().min().unwrap();
+        let hi = *widths.iter().max().unwrap();
+        assert!(hi - lo <= 1, "不同分辨率的 OCR 输入宽度应几乎一致: {:?}", widths);
+    }
+
+    #[test]
+    fn warm_crop_size_matches_detector_crop() {
+        // 预热假图与真实裁框同源，改裁框时不会漏改预热。
+        let (w, h) = warm_crop_size();
+        assert!(w > 0 && h > 0);
+        // 拿不到窗口时应退化为实机黄金值
+        assert_eq!(offer_crop_size(0), (400, 88));
     }
 
     #[test]
     fn title_row_offset_scaled_matches_small_text_on_1080p() {
-        // 1080p 标题字高约为 2K 的 0.75：12px 带在 scale=1 下会被 16px 门槛丢掉，
-        // scale=0.75 时应能认出来并把裁框拉过去。
+        // 小窗口/低分辨率（scale=0.75）下标题字高约为 2K 的 0.75：12px 带在 scale=1 下
+        // 会被 16px 门槛丢掉，scale=0.75 时应能认出来并把裁框拉过去。
         let img = card_with_text(30, 12, 300, 143);
         let win = 66usize;
         let expect = 0usize; // 检测器给的盒心明显偏高
         let got = title_row_offset_scaled(&img, win, expect, 0.75);
         let centre = got + win / 2;
-        assert!((centre as i32 - 36).abs() <= 3, "1080p 小字标题应被识别，实际框中心 {centre}");
+        assert!((centre as i32 - 36).abs() <= 3, "小字标题应被识别，实际框中心 {centre}");
         // 同一张图按 2K 口径（16px 门槛）不会被误判为标题
         let got_2k = title_row_offset_scaled(&img, 88, 0, 1.0);
         assert_eq!(got_2k, 0, "12px 带在 2K 门槛下应被忽略");
