@@ -169,19 +169,49 @@
 
   // 卡片视觉缩放：Rust 的 show_at() 把浮窗高度设为 272*scale（见 pipeline.rs）。
   // 这里从窗口高度反推同一个 scale，**只改 CSS 呈现**，不参与识别/打分/定位。
-  // 为什么需要：卡片 CSS 写死 360×152px，但 4K 下窗口宽 2940px、720p 下只有 980px，
-  // 固定宽度会让 720p 四卡互相重叠、4K 留白过大。缩放到 scale 后卡片宽度
-  // 正好等于 Rust 算的 card_w=360*scale，与游戏里的卡对齐。
-  function cardScale() {
+  //
+  // 两条约束取小：
+  //  1) 高度约束 scaleH = 窗口高/272，让卡片和 Rust 按同一比例缩放（4K 才不会留白过大）；
+  //  2) 间距约束：相邻卡中心的像素距 d = (layout[i+1]-layout[i]) * 窗口宽。
+  //     卡片视觉宽取 d * GAP_KEEP（如 0.88），两侧各留 6% d 的空隙。
+  //
+  // 为什么必须加第 2 条：2K 全屏下 d≈479px，而高度约束算出的卡片宽是 480px
+  // （360 * 1440/1080），两者刚好相等 —— 四张卡贴死在一起，没有呼吸感。
+  // 720p 下 d≈239px 而卡片 360px，更是直接重叠。按 d 约束后所有分辨率都留出
+  // 同比例（等宽）的缝隙，且卡片中心依旧锚在游戏卡中心，定位语义不变。
+  const GAP_KEEP = 0.88; // 卡片宽 / 中心距；剩余 12% 平均分成两侧 6% 的 margin
+
+  function scaleByHeight() {
     const h = window.innerHeight || window.outerHeight || 272;
     return Math.min(3.0, Math.max(0.5, h / 272));
   }
-  function applyCardScale() {
-    const s = cardScale();
+
+  // layout 缺省（无检测结果）时退回纯高度缩放
+  function cardScale(layout) {
+    const sH = scaleByHeight();
+    if (!layout || layout.length < 2) return sH;
+    const w = window.innerWidth || window.outerWidth || 0;
+    if (!w) return sH;
+    // 取最小的相邻中心距（layout 来自检测器，3/4 卡都不等距，按最窄的一档算才不重叠）
+    let dMin = Infinity;
+    for (let i = 1; i < layout.length; i++) {
+      const d = (layout[i] - layout[i - 1]) * w;
+      if (d > 0 && d < dMin) dMin = d;
+    }
+    if (!isFinite(dMin) || dMin <= 0) return sH;
+    const sGap = (dMin * GAP_KEEP) / 360; // 卡片基准宽 360px
+    return Math.min(3.0, Math.max(0.35, Math.min(sH, sGap)));
+  }
+
+  let lastLayout = null;
+  function applyCardScale(layout) {
+    if (layout === undefined) layout = lastLayout;
+    else lastLayout = layout;
+    const s = cardScale(layout);
     document.documentElement.style.setProperty('--card-scale', s.toFixed(4));
   }
-  applyCardScale();
-  window.addEventListener('resize', applyCardScale);
+  applyCardScale(null);
+  window.addEventListener('resize', () => applyCardScale());
 
   let lastSig = '';
   function render(rec) {
@@ -207,6 +237,9 @@
     row.innerHTML = cands.map((c) => ticket(c, rec.hero_name, rec.hero_base)).join('');
     // 按检测器给出的真实中心定位（3 张、4 张都不等距，flex space-between 会让中间那张偏）
     if (rec.layout && rec.layout.length >= 2) {
+      // 先按实际卡间距定好缩放，再写 left/transform —— 顺序不能反，
+      // 否则 transform 用的是上一轮的 --card-scale。
+      applyCardScale(rec.layout);
       const cards = Array.from(row.children);
       cards.forEach((el, i) => {
         if (i >= rec.layout.length) return;
@@ -224,13 +257,17 @@
       // 行高随卡片一起缩，否则 4K 下 #src 会被卡片压住、720p 下留出空档
       row.style.height = 'calc(152px * var(--card-scale, 1))';
     } else {
-      // 没有 layout 的兜底：flex 排版。这里改用 calc 宽度而非 transform，
-      // 让 flex 自己按缩放后的宽度分配间距，4K 下才不会挤在一起。
+      // 没有 layout 的兜底：flex 排版。宽度用 min() 限制在「四张 + 三个间隙」的容量内，
+      // 避免卡片按 360*scale 撑爆容器后又挤在一起。gap 同比例缩放，缝隙保持等宽。
+      applyCardScale(null);
+      const gap = 'calc(28px * var(--card-scale, 1))';
       row.style.display = 'flex';
       row.style.height = '';
+      row.style.gap = gap;
+      row.style.justifyContent = 'center';
       Array.from(row.children).forEach((el) => {
         el.style.position = ''; el.style.left = ''; el.style.transform = '';
-        el.style.width = 'calc(360px * var(--card-scale, 1))';
+        el.style.width = 'min(calc(360px * var(--card-scale, 1)), calc((100% - 84px) / 4))';
         el.style.height = 'calc(152px * var(--card-scale, 1))';
       });
     }
