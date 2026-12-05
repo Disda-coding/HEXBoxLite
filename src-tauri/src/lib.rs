@@ -769,7 +769,12 @@ fn auto_check_sources(app: &tauri::AppHandle) {
     }
 
     let local = shared.catalog.lock().unwrap().as_ref().map(|c| {
-        (c.meta.resg_version.clone(), c.meta.hexdata_build.clone(), c.meta.resg_stamp.clone())
+        (
+            c.meta.resg_version.clone(),
+            c.meta.hexdata_build.clone(),
+            c.meta.resg_stamp.clone(),
+            c.meta.generated_at.clone(),
+        )
     });
     set_check(app, &shared, serde_json::json!({
         "phase": "checking", "checked_at": "", "remote_resg": "", "remote_hexdata": "",
@@ -791,7 +796,7 @@ fn auto_check_sources(app: &tauri::AppHandle) {
     let remote_resg = stamp.patch.clone();
     let remote_hexdata = stamp.hex_build.clone();
 
-    let (local_resg, local_hexdata, local_stamp) = local.unwrap_or_default();
+    let (local_resg, local_hexdata, local_stamp, local_generated) = local.unwrap_or_default();
     // Hexdata 页面偶尔拿不到 build id（改版/超时），空值不能算「有新版本」，
     // 否则每次启动都会误判 stale 并重复跑一次一分钟的全量重建。
     let hex_changed = !remote_hexdata.is_empty() && local_hexdata != remote_hexdata;
@@ -818,6 +823,37 @@ fn auto_check_sources(app: &tauri::AppHandle) {
             remote_hexdata
         ));
         return;
+    }
+
+    // 全量重建要串行拉 173 个英雄详情（现在带随机间隔，约 50 秒），是唯一像爬虫
+    // 的一段流量。同 patch 内只是统计刷新时，限制成最多 6 小时一次；换 patch
+    // （local_resg != remote_resg）不受限，新版本数据必须马上跟上。
+    const MIN_REBUILD_INTERVAL_SECS: i64 = 6 * 3600;
+    if local_resg == remote_resg {
+        if let Some(built) = datasource::parse_iso_utc(local_generated.trim()) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let age = now - built;
+            if age >= 0 && age < MIN_REBUILD_INTERVAL_SECS {
+                shared.log(format!(
+                    "两源检查：远端有更新（指纹 {} → {}），但本地目录 {} 分钟前刚构建过，\
+                     本次跳过重建（6 小时内不重复全量抓取）",
+                    if local_stamp.is_empty() { "无" } else { &local_stamp },
+                    if stamp.resg_stamp.is_empty() { "无" } else { &stamp.resg_stamp },
+                    age / 60
+                ));
+                set_check(app, &shared, serde_json::json!({
+                    "phase": "up-to-date", "checked_at": now_stamp(),
+                    "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
+                    "remote_resg_stamp": stamp.resg_stamp, "local_resg_stamp": local_stamp,
+                    "stale": true,
+                    "message": format!("远端有更新，{} 分钟前刚构建过，本次跳过", age / 60),
+                }));
+                return;
+            }
+        }
     }
 
     shared.log(format!(

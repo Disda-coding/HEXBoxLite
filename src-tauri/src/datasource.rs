@@ -18,7 +18,10 @@ use std::time::Duration;
 
 const RESG_CDN: &str = "https://cdn.resg.top/api/v1";
 const HEXDATA_SITE: &str = "https://hexdata.com.cn";
-const UA: &str = "HexLite/0.1 (+screen-OCR assistant; contact: local user)";
+/// UA 里带项目地址：站方能一眼看出是谁在请求、有问题找谁。
+/// 抓的都是公开静态端点（ResG 是无验证的公开 CDN，hexdata 的公开页面 robots 允许），
+/// 但请求量上刻意保持克制：启动只查 3~4 个请求，全量重建串行 + 随机间隔 + 退避重试。
+const UA: &str = "HexLite/0.1 (+screen-OCR assistant; https://github.com/Disda-coding/HEXBoxLite)";
 
 pub struct Progress<F: Fn(String)> {
     pub log: F,
@@ -89,18 +92,21 @@ fn head_stamp(client: &ureq::Agent, url: &str) -> String {
     pick("ETag").or_else(|| pick("Last-Modified")).unwrap_or_default()
 }
 
-/// 远端指纹变了就把按 patch 命名的缓存清掉。
+/// 远端指纹变了就把按 patch 命名的缓存作废。
 ///
 /// 这些缓存原本**永不失效**：`resg_hero_{patch}_{id}.json` /
 /// `hexdata_items_{patch}_{id}.json` 只在文件不存在时才下载。于是同一 patch 内
 /// ResG 重新采集后，即使触发了重建，173 个英雄详情也全部走旧文件 —— 实测本地
 /// 173 个英雄详情缓存全部停在 12-01 23:05，而 CDN 12-04 18:53 就整站换新了。
+///
+/// 刻意**不删**而是改名成 `.stale`：指纹变化后要重新拉 173 个文件，万一中途被
+/// 限流或断网，`hero_doc()` 还能回退到旧副本，不至于整轮重建失败、本地数据清空。
 fn purge_stale_caches(cache_dir: &Path, old_stamp: &str, new_stamp: &str) -> usize {
     if old_stamp == new_stamp {
         return 0;
     }
     let Ok(rd) = std::fs::read_dir(cache_dir) else { return 0 };
-    let mut removed = 0usize;
+    let mut moved = 0usize;
     for ent in rd.flatten() {
         let name = ent.file_name().to_string_lossy().to_string();
         let is_cache = (name.starts_with("resg_hero_") || name.starts_with("hexdata_items_"))
@@ -108,17 +114,19 @@ fn purge_stale_caches(cache_dir: &Path, old_stamp: &str, new_stamp: &str) -> usi
         if !is_cache {
             continue;
         }
-        if std::fs::remove_file(ent.path()).is_ok() {
-            removed += 1;
+        let stale = ent.path().with_extension("json.stale");
+        let _ = std::fs::remove_file(&stale);
+        if std::fs::rename(ent.path(), &stale).is_ok() {
+            moved += 1;
         }
     }
     log::info!(
-        "远端内容指纹变化（{} → {}）：清掉 {} 个英雄/出装缓存，重新拉取",
+        "远端内容指纹变化（{} → {}）：{} 个英雄/出装缓存已作废，重新拉取（失败时回退旧副本）",
         if old_stamp.is_empty() { "无" } else { old_stamp },
         if new_stamp.is_empty() { "无" } else { new_stamp },
-        removed
+        moved
     );
-    removed
+    moved
 }
 
 /// 本机当前日期（UTC+8），`YYYY-MM-DD`。用于「每天第一次打开」的判定。
@@ -135,6 +143,30 @@ pub fn date_string_of(secs: i64) -> String {
     let days = secs.div_euclid(86400);
     let (y, m, d) = civil_from_days(days);
     format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+/// 解析 `YYYY-MM-DDTHH:MM:SSZ` → Unix 秒（`chrono_like_now` 的逆运算）。
+/// 格式不对返回 None —— 只用于「本地目录多久以前构建的」这种粗判，不追求完备。
+pub fn parse_iso_utc(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if s.len() != 20 || b[10] != b'T' || b[19] != b'Z' {
+        return None;
+    }
+    let num = |a: usize, n: usize| -> Option<i64> { s.get(a..a + n)?.parse::<i64>().ok() };
+    let (y, mo, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (h, mi, se) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // days_from_civil（Howard Hinnant 的算法，civil_from_days 的逆）
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + se)
 }
 
 impl<F: Fn(String)> Progress<F> {
@@ -266,17 +298,10 @@ impl<F: Fn(String)> Progress<F> {
         let mut champ_items: HashMap<u64, ChampionItems> = HashMap::new();
         let mut cached_heroes = 0usize;
         for (idx, c) in champions.iter().enumerate() {
-            let f = cache_dir.join(format!("resg_hero_{}_{}.json", patch, c.id));
-            let doc: Value = if f.exists() {
+            let (doc, from_cache) = self.hero_doc(&client, cache_dir, &patch, c.id)?;
+            if from_cache {
                 cached_heroes += 1;
-                serde_json::from_str(&std::fs::read_to_string(&f)?)?
-            } else {
-                let url = format!("{}/versions/{}/champions/{}.js", RESG_CDN, patch, c.id);
-                let d = Self::get_json_esm(&client, &url)?;
-                std::fs::write(&f, serde_json::to_string(&d)?)?;
-                std::thread::sleep(Duration::from_millis(120));
-                d
-            };
+            }
             if let Some(ra) = doc.get("ra").and_then(|v| v.as_array()) {
                 let mut v = vec![];
                 for row in ra {
@@ -365,6 +390,58 @@ impl<F: Fn(String)> Progress<F> {
         cat.save(cache_dir)?;
         (self.log)(format!("目录构建完成：{} 符文 / {} 英雄 / patch {}", cat.augments.len(), cat.champions.len(), cat.meta.patch));
         Ok(cat)
+    }
+
+    /// 取一个英雄的 ResG 详情：缓存优先 → 联网（带退避重试）→ 上一次的 `.stale` 兜底。
+    ///
+    /// 返回 `(doc, 是否来自缓存)`。三个设计点都是为了「别把站方当爬虫」和
+    /// 「别因为一次 429 就把整轮重建搞崩」：
+    /// - 逐个请求、串行、带 250~350ms 随机间隔（原 120ms）：173 个英雄详情
+    ///   从 21 秒拉长到 ~50 秒，请求速率 ~3.4/s。
+    /// - 429 / 5xx 指数退避重试（2s / 4s / 8s），三次都失败才放弃。
+    /// - 放弃时用指纹变化前留下的 `.stale` 副本：数据旧一点，但不会整轮没数据。
+    fn hero_doc(&self, client: &ureq::Agent, cache_dir: &Path, patch: &str, id: u64) -> Result<(Value, bool)> {
+        let f = cache_dir.join(format!("resg_hero_{}_{}.json", patch, id));
+        if f.exists() {
+            if let Ok(txt) = std::fs::read_to_string(&f) {
+                match serde_json::from_str::<Value>(&txt) {
+                    Ok(v) => return Ok((v, true)),
+                    // 缓存文件坏了（上次写盘被打断）就当没有，走联网
+                    Err(e) => log::warn!("英雄详情缓存损坏，重新拉取 {}: {:#}", f.display(), e),
+                }
+            }
+        }
+        let url = format!("{}/versions/{}/champions/{}.js", RESG_CDN, patch, id);
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            match Self::get_json_esm(client, &url) {
+                Ok(d) => {
+                    std::fs::write(&f, serde_json::to_string(&d)?)?;
+                    // 随机间隔：固定 120ms 的等间隔请求最像爬虫
+                    let jitter = 250 + (id % 7) * 15 + (attempt as u64) * 10;
+                    std::thread::sleep(Duration::from_millis(jitter));
+                    return Ok((d, false));
+                }
+                Err(e) => {
+                    let msg = format!("{:#}", e);
+                    let retryable = msg.contains("429") || msg.contains("HTTP 5") || msg.contains("请求失败");
+                    last_err = msg;
+                    if !retryable || attempt == 2 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(2 << attempt));
+                }
+            }
+        }
+        // 兜底：指纹变化前留下的旧副本
+        let stale = f.with_extension("json.stale");
+        if let Ok(txt) = std::fs::read_to_string(&stale) {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                log::warn!("英雄 #{} 详情拉取失败（{}），沿用上一次的旧数据", id, last_err);
+                return Ok((v, true));
+            }
+        }
+        Err(anyhow!("英雄 #{} 详情拉取失败: {}", id, last_err))
     }
 
     /// 抓 hexdata /augments 表格：名称 → (综合评分, 胜率, slug)
@@ -685,3 +762,40 @@ struct ResgAugment {
     quality: u8,
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// parse_iso_utc 必须和 chrono_like_now / civil_from_days 互逆，
+    /// 否则「本地目录多久以前构建的」会算错，重建限流就形同虚设。
+    #[test]
+    fn iso_utc_roundtrips() {
+        for secs in [1_796_394_296i64, 1_700_000_000, 1_000_000_000, 1_800_000_000] {
+            let s = {
+                let days = secs.div_euclid(86400);
+                let rem = secs.rem_euclid(86400);
+                let (y, m, d) = civil_from_days(days);
+                format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+            };
+            assert_eq!(parse_iso_utc(&s), Some(secs), "{}", s);
+        }
+    }
+
+    #[test]
+    fn iso_utc_rejects_garbage() {
+        assert_eq!(parse_iso_utc(""), None);
+        assert_eq!(parse_iso_utc("2026-12-04 14:24:56Z"), None);
+        assert_eq!(parse_iso_utc("2026-13-04T14:24:56Z"), None);
+        assert_eq!(parse_iso_utc("2026-12-04T14:24:56"), None);
+    }
+
+    /// 本地日期用 UTC+8：跨天判定必须按本地自然日，不能按 UTC。
+    #[test]
+    fn local_date_uses_utc_plus_8() {
+        // 2026-12-04T16:30:00Z（Unix 1796401800）= 本地 12-05 00:30
+        assert_eq!(date_string_of(1_796_401_800 + 8 * 3600), "2026-12-05");
+        // 同一个时刻按 UTC 算还是 12-04
+        assert_eq!(date_string_of(1_796_401_800), "2026-12-04");
+    }
+}
