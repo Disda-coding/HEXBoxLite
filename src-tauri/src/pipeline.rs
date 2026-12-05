@@ -121,7 +121,7 @@ impl Default for Engine {
             gear_sig: None,
             last_gear_sync: None,
             tracker: crate::stability::Tracker::new(),
-            last_conf: vec![0.0; 3],
+            last_conf: vec![0.0; 4],
             payload_conf: 0.0,
             confirmed_slots: 0,
             same_sig: 0,
@@ -643,7 +643,13 @@ pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
         // 非选卡的一轮压到「一条 2560×89 横带 + 几张卡的像素统计」≈ 7ms，
         // 整窗与检测器只在闸门放行时才跑，所以没必要再拖慢：
         // 恢复按设置的全速，选卡界面一出现就能在 250ms 内发现。
-        let interval_ms = s.poll_interval_ms.clamp(150, 2000);
+        // 刚见过卡位的 4 秒内（翻牌/重抽/选卡动画）全速轮询，刷新后尽快出推荐；
+        // 战斗阶段的常态仍按设置值，条带闸门会把每轮压到 ~7ms，不会白烧 CPU。
+        let in_offer_window = e
+            .last_offer_at
+            .map(|v| v.elapsed() < Duration::from_millis(4000))
+            .unwrap_or(false);
+        let interval_ms = if in_offer_window { 150 } else { s.poll_interval_ms.clamp(150, 2000) };
         if t.elapsed() < Duration::from_millis(interval_ms) {
             return None;
         }
@@ -892,7 +898,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             let e = state.engine.lock().unwrap();
             e.overlay_visible || e.in_round
         };
-        let hint = need_close_check && hide_hint_visible(state);
+        // 用带 0.9s 限流的版本：miss 期间每 300ms 做一次 1600×300 的 OCR 既拖慢
+        // 主循环，又会因重抽动画的一帧抖动读不到提示而误累加 hide_hint_misses。
+        let hint = need_close_check && offer_hint_gate(state);
         let snap = crate::picker::snapshot();
         let mut e = state.engine.lock().unwrap();
         e.hide_hint_misses = if hint { 0 } else { e.hide_hint_misses.saturating_add(1) };
@@ -901,7 +909,11 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             snap.phase.as_str(),
             "Lobby" | "Matchmaking" | "WaitingForStats" | "PreEndGame" | "EndOfGame" | "TerminatedInGame"
         );
-        let pick_done = e.miss_count >= 3 && e.hide_hint_misses >= 3;
+        // 重抽/翻牌动画期间检测器常只吐 0~2 个卡位，底部「隐藏海克斯」也会短暂被
+        // 动效盖住。门槛太低会把「还没选完」误判成「选完了」直接收窗——用户没选
+        // 海克斯推荐就没了。连续 miss 拉到 8 轮（~2.4s）且提示也丢了 8 轮才收，
+        // 同时满足才收，动画期不会再误伤。
+        let pick_done = e.miss_count >= 8 && e.hide_hint_misses >= 8;
         if game_left || pick_done {
             let was_hero = e.hero_mode;
             if e.in_round {
@@ -917,7 +929,7 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             e.same_sig = 0;
             // 这轮三选一结束：累计证据清零，下一轮从零开始确认
             e.tracker.reset();
-            e.last_conf = vec![0.0; 3];
+            e.last_conf = vec![0.0; e.last_conf.len().max(4)];
             e.payload_conf = 0.0;
             e.confirmed_slots = 0;
             let overlay_visible = e.overlay_visible;
@@ -952,9 +964,9 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     let sig = signature(&crops);
     // 画面换了一组卡（刷新海克斯）：这一帧走单帧确认，别让用户再等一次 300ms 轮询。
     // 只在上一次已有推荐结果时提速 —— 首次进入三选一仍按设置的多帧门槛，避免动画期误认。
-    let (fresh, had_result) = {
+    let (fresh, same_sig_now) = {
         let e = state.engine.lock().unwrap();
-        (e.last_sig != Some(sig), e.last_payload.is_some())
+        (e.last_sig != Some(sig), e.same_sig)
     };
     {
         let mut e = state.engine.lock().unwrap();
@@ -968,8 +980,14 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         }
         // 画面没变就不重复 OCR，但两种情况例外：
         // ① 还没确认——多帧累计需要真的跑两帧，否则静止画面会永远停在「1 帧证据」；
-        // ② 同一张静止画面已经连跑 8 帧（约 2 秒）还是认不出来——别再白烧 CPU，等画面变。
-        if !force && same && (e.confirmed_slots >= 2 || e.same_sig >= 8) {
+        // ② 同一张静止画面已经连跑很久还是认不出来——别再白烧 CPU，等画面变。
+        //
+        // 这里必须按**实际卡数**判断完整，不能写死 3：
+        // 4 卡局认出 3 张就 return，第 4 张永远补不上，面板/浮层就停在 3/4。
+        // 同理，旧逻辑「认出 2 张就停」会让「罪恶快感」这类难读卡拖到下一轮。
+        let complete = e.confirmed_slots >= crops.len();
+        let retry_budget = if complete { 8 } else { 28 };
+        if !force && same && (complete || e.same_sig >= retry_budget) {
             return None;
         }
     }
@@ -1026,15 +1044,23 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     // 多帧累计器只吃「一帧一条观测」，所以这一步是替槽位挑最好的位置，不是多投几票。
     {
         let matched_now = obs.iter().filter(|o| o.augment_index.is_some()).count();
-        if matched_now < 2 && obs.len() >= 3 {
+        // 旧逻辑只在「一张都没认出」时换位重读；认出 2/3 时那个没认出的槽位
+        // 永远等不到第二次机会。现在只要还缺槽位就试，但按帧号限流，
+        // 别每帧都多烧 4 次 OCR（战斗/选卡阶段的 CPU 尖峰就是这么来的）。
+        let missing_slot = matched_now < obs.len();
+        if missing_slot && obs.len() >= 3 && (same_sig_now % 3 == 0 || fresh) {
             if let Some(cs) = centers.as_ref() {
                 let fw = crops.first().map(|c| c.img.width as i32).unwrap_or(400);
                 let fh = crops.first().map(|c| c.img.height as i32).unwrap_or(72);
                 let budget = if matched_now == 0 { 2 } else { 1 };
-                let todo: Vec<usize> = (0..obs.len())
+                let mut todo: Vec<usize> = (0..obs.len())
                     .filter(|i| obs[*i].augment_index.is_none())
-                    .take(budget)
                     .collect();
+                // 按帧号轮转起点：否则槽0 一旦原位读不出，就每次都占掉唯一的重读名额，
+                // 后面的槽位（4 卡局的槽2/槽3）永远没有第二次机会。
+                let shift = if todo.is_empty() { 0 } else { (same_sig_now as usize) % todo.len() };
+                todo.rotate_left(shift);
+                todo.truncate(budget);
                 for i in todo {
                     let Some((cx, cy)) = cs.get(i).copied() else { continue };
                     if let Some((m, text)) = reread_shifted(state, &cat, s, cx, cy, fw, fh) {
@@ -1072,8 +1098,12 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     // 多帧置信度累计 + 目录确认门槛：单帧命中不算确认，避免动画期把半截名字认成别的符文
     let cfg = crate::stability::ConfirmConfig {
         min_confidence: s.confirm_min_confidence.clamp(0.30, 0.99),
-        // 手动「现在截一张」只有一帧；刷新后新出现的卡也单帧确认（上一轮已有推荐时才提速）
-        min_frames: if force || (fresh && had_result) { 1 } else { s.confirm_min_frames.clamp(1, 8) },
+        // 手动「现在截一张」只有一帧。
+        // 画面刚变（fresh）也单帧确认：检测器给出 3~4 张成排卡位 + looks_like_offer
+        // 像素闸门 + ≥2 槽过匹配门槛，三者叠加已是强证据，再多等一帧只会让「海克斯
+        // 出现 2s 才出推荐」。动画期误认由后面的 pending_new_frame_confirmation
+        // （连续 3 帧才换组合）拦住，不必靠这里拖慢首次响应。
+        min_frames: if force || fresh { 1 } else { s.confirm_min_frames.clamp(1, 8) },
         ..Default::default()
     };
     let outcome = {
@@ -1098,10 +1128,11 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
                     Some(ix) => cat.augments.get(ix).map(|a| a.name.clone()).unwrap_or_default(),
                     None => {
                         let raw = raws.get(i).map(|r| r.0.as_str()).unwrap_or("");
-                        if raw.trim().is_empty() {
+                        // 描述句/任务句不是识别结果，连「? 原文」都不该占面板：
+                        // 否则用户看到的是「明明没认出来，却显示一整行游戏文本」。
+                        if raw.trim().is_empty() || !crate::matcher::plausible_text(raw) {
                             "…".into()
                         } else {
-                            // 截断，避免一整句描述霸占槽位；问号前缀表示「这不是识别结果」
                             let short: String = raw.trim().chars().take(7).collect();
                             format!("? {short}")
                         }
@@ -1417,7 +1448,10 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
         let x = (*cx as i32 - fw / 2).max(0);
         let ty = (row_y as i32 - TALL_H / 2).max(0);
         let tall = grab_rect_of(&full, x, ty, fw as u32, TALL_H as u32)?;
-        let expect = (row_y as i32 - ty).clamp(0, (tall.height as i32 - fh).max(0)) as usize;
+        // expect 是「72px 裁框的顶部」在 tall 图里的位置，不是中心。
+        // 旧代码直接传 row_y - ty，最终裁框中心落到 row_y + fh/2，整块下移 36px：
+        // 标题被框在上面，OCR 只读到「伤害/功能」标签和下面的描述句。
+        let expect = (row_y as i32 - ty - fh / 2).clamp(0, (tall.height as i32 - fh).max(0)) as usize;
         let off = title_row_offset(&tall, fh as usize, expect);
         let cy = ty + off as i32 + fh / 2;
         let y = (cy - fh / 2).clamp(0, (full.height as i32 - fh).max(0));

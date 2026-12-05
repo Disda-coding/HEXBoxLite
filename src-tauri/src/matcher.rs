@@ -119,41 +119,74 @@ pub fn match_augment(raw: &str, ocr_conf: f64, catalog: &Catalog, cutoff: f64) -
         }
         return Some(MatchResult { augment_index: idx, score, raw_text: raw.to_string(), ocr_confidence: ocr_conf });
     }
-    // ③ 短名字的单字错字兜底：OCR 常把形近字认错（小蜜峰 → 小蜜蜂、死亡之坏 → 死亡之环），
-    //    这种 3~4 字名字错一个字后比例相似度只有 60 多，按阈值永远判 0。
-    //    只在「编辑距离 ≤1 且候选唯一」时认；两个名字都只差一个字就仍然拒绝，避免张冠李戴。
-    if (3..=4).contains(&qlen) && ocr_conf >= 0.5 {
-        let mut hit: Option<usize> = None;
-        let mut ambiguous = false;
+    // ③ 全目录最近邻兜底：OCR 常把形近字成串认错。实机「罪恶快感」被读成
+    //    「菲悉快感 / 非悉快感 / 罪悉快感」，错 2 个字时比例相似度只有 50，
+    //    按阈值永远判 0。这里允许：
+    //      · 编辑距离 1（增删改，长度可差 1）
+    //      · 等长替换 2 个字（纯汉明距离 2）
+    //    条件是**唯一最近邻**：第二名必须是不同名字且距离严格更大；
+    //    两个候选距离相同就仍然拒绝，避免张冠李戴。
+    if (3..=8).contains(&qlen) && ocr_conf >= 0.5 {
+        let mut best: Option<(usize, usize)> = None; // (下标, 距离)
+        let mut second_dist = usize::MAX;
         for (i, a) in catalog.augments.iter().enumerate() {
             if a.norm_name == q {
                 continue; // 完全一致的话上面已经返回了
             }
-            if a.norm_name.chars().count().abs_diff(qlen) > 1 {
+            let nlen = a.norm_name.chars().count();
+            if nlen.abs_diff(qlen) > 1 {
                 continue;
             }
             let d = rapidfuzz::distance::levenshtein::distance(q.chars(), a.norm_name.chars());
-            if d > 1 {
+            // 距离 ≤2 都先进候选，但“删字凑出来的 2”必须有一端锚定：
+            // 实机「巨人杀手」被 OCR 读成「巨人条」——3 字对 4 字、距离 2（漏了
+            // 「杀手」两字），旧规则只收等长替换，恰好把它卡在门外。要求 q 与候选
+            // 共享 ≥2 字的连续前缀或后缀，才允许这种不等长的距离 2，
+            // 避免任意两个不相干的两三字名靠“删字”硬凑成最近邻。
+            let anchored = if d <= 1 {
+                true
+            } else if nlen == qlen {
+                true // 等长纯替换
+            } else {
+                let qq: Vec<char> = q.chars().collect();
+                let nn: Vec<char> = a.norm_name.chars().collect();
+                let anchor = qlen.min(nlen).saturating_sub(1).max(1); // 至少 2 字（短名则 1）
+                let prefix = (0..anchor).all(|k| qq[k] == nn[k]);
+                let suffix = (0..anchor).all(|k| qq[qlen - 1 - k] == nn[nlen - 1 - k]);
+                prefix || suffix
+            };
+            if d > 2 || !anchored {
                 continue;
             }
-            match hit {
-                None => hit = Some(i),
-                Some(p) => {
-                    // 同名条目（如「罪恶快感」与「罪恶快感！」）不算歧义
-                    if catalog.augments[p].norm_name != a.norm_name {
-                        ambiguous = true;
-                        break;
+            match best {
+                None => best = Some((i, d)),
+                Some((p, pd)) => {
+                    if catalog.augments[p].norm_name == a.norm_name {
+                        continue; // 同名条目（如「罪恶快感」与「罪恶快感！」）不算歧义
+                    }
+                    if d < pd {
+                        second_dist = pd;
+                        best = Some((i, d));
+                    } else if d < second_dist {
+                        second_dist = d;
+                    } else if d == pd {
+                        // 两个不同名字同样近：判不出，后面会拒绝
+                        second_dist = d;
                     }
                 }
             }
         }
-        if let (Some(i), false) = (hit, ambiguous) {
-            return Some(MatchResult {
-                augment_index: i,
-                score: score.max(68.0),
-                raw_text: raw.to_string(),
-                ocr_confidence: ocr_conf,
-            });
+        if let Some((i, d)) = best {
+            if second_dist > d {
+                // 66/68 都高于确认门槛 62，但低于单帧 92，仍要多帧确认
+                let sc = if d <= 1 { 68.0 } else { 66.0 };
+                return Some(MatchResult {
+                    augment_index: i,
+                    score: sc,
+                    raw_text: raw.to_string(),
+                    ocr_confidence: ocr_conf,
+                });
+            }
         }
     }
     // ④ 官方名单里「社区站没收录、因而没有统计」的条目：只认精确与字面近似。
@@ -301,6 +334,26 @@ mod tests {
         let c = cat_with(&["死亡之环", "拯救", "夜狩"]);
         let m = match_augment("死亡之坏", 0.9, &c, 78.0).expect("死亡之坏 应命中 死亡之环");
         assert_eq!(c.augments[m.augment_index].name, "死亡之环");
+    }
+
+    #[test]
+    fn two_char_typos_unique_nearest_neighbor_matches() {
+        // 实机：OCR 把「罪恶快感」读成「菲悉快感」（错 2 个字），
+        // 比例相似度只有 50，旧阈值直接判 0，整张卡一直不推荐。
+        let c = cat_with(&["罪恶快感", "双发快射", "死亡之环"]);
+        let m = match_augment("菲悉快感", 0.88, &c, 78.0).expect("唯一最近邻应兜底命中");
+        assert_eq!(c.augments[m.augment_index].name, "罪恶快感");
+        assert!((62.0..92.0).contains(&m.score), "应低于单帧门槛，仍要多帧确认");
+    }
+
+    #[test]
+    fn ocr_truncated_tail_matches_by_anchor() {
+        // 实机第二轮：OCR 把「巨人杀手」读成「巨人条」（漏尾字，3 字对 4 字、编辑距离 2）。
+        // 旧兜底只收距离 1 或等长替换，恰好卡在门外。共享 2 字前缀即可安全兜底。
+        let c = cat_with(&["巨人杀手", "歌利亚巨人", "死亡之环"]);
+        let m = match_augment("巨人条", 0.88, &c, 78.0).expect("前缀锚定的唯一最近邻应兜底命中");
+        assert_eq!(c.augments[m.augment_index].name, "巨人杀手");
+        assert!(m.score < 92.0, "兜底分应低于单帧门槛，仍要多帧确认");
     }
 
     #[test]
