@@ -1084,7 +1084,31 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
     let matched = outcome.confirmed;
     {
         let mut e = state.engine.lock().unwrap();
-        e.last_raw = raws.iter().map(|r| r.0.clone()).collect();
+        // 「这次认到的」只显示真正确认的符文名；没认出的槽位给个问号提示，
+        // 不把 OCR 原文（常常是卡片描述 / 任务栏句子）冒充识别结果显示。
+        e.last_raw = (0..crops.len())
+            .map(|i| {
+                // 优先显示多帧确认的结果，其次本帧正在累计的候选 —— 只看单帧会闪。
+                let hit = slots
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .or_else(|| outcome.pending.get(i).and_then(|p| p.as_ref().map(|p| p.augment_index)));
+                match hit {
+                    Some(ix) => cat.augments.get(ix).map(|a| a.name.clone()).unwrap_or_default(),
+                    None => {
+                        let raw = raws.get(i).map(|r| r.0.as_str()).unwrap_or("");
+                        if raw.trim().is_empty() {
+                            "…".into()
+                        } else {
+                            // 截断，避免一整句描述霸占槽位；问号前缀表示「这不是识别结果」
+                            let short: String = raw.trim().chars().take(7).collect();
+                            format!("? {short}")
+                        }
+                    }
+                }
+            })
+            .collect();
         e.last_conf = (0..crops.len())
             .map(|i| {
                 let held = outcome.confirmation.get(i).copied().unwrap_or(0.0);
@@ -1407,11 +1431,14 @@ fn detect_crops(state: &Shared, s: &Settings) -> Result<Option<(Vec<Crop>, Vec<(
 /// 在一张「卡片上半部分」的图里找标题文字所在的那一行，返回裁框顶部相对图顶的偏移。
 ///
 /// 判据是逐行统计「亮字 / 金字」像素：符文名是整张卡里最亮、最密的一行文字，
-/// 卡片正文和背景都压不过它。比例系数 `expect` 是检测器给的位置。
+/// 卡片正文虽然字多，但**字号小**：标题是整卡字高最高的一行（竞品注释：
+/// "the tall text line nearest where the title belongs"）。旧版按「亮像素总数」
+/// 找行，结果描述段（三行小字）的总量碾压标题，裁框被拽到描述/任务栏——
+/// 实机 3 张卡只认出 1 张，另两张 OCR 到「获得提摩本色…」「任务：需求：参与击杀…」。
 ///
-/// **只在有明确证据时才改位置**：最佳位置的亮像素量必须超过原位置 35%，
-/// 且本身占到采样点的 2% 以上。这样误判的上限是「什么都没变」，
-/// 不会因为卡片花纹里一块亮斑把裁框拽走。
+/// 新判据：先把亮像素连成若干「文字带」，按**带高**（字高）排序而不是总像素；
+/// 再要求带中心落在检测器 expect 附近 ±18px（检测器实际只飘 ±1% 卡高 ≈ 14px），
+/// 且带高至少 16px。三者全满足才改，否则原样返回。
 pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
     let h = img.height as usize;
     let w = img.width as usize;
@@ -1419,6 +1446,8 @@ pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
         return 0;
     }
     let expect = expect.min(h - win_h);
+    // 一行里亮字超过采样点 1.5% 才算「有字」，把背景花纹挡掉
+    let row_floor = ((w.div_ceil(2) as f32) * 0.015).max(1.0) as u32;
     let mut rows = vec![0u32; h];
     for y in 0..h {
         let base = y * w * 3;
@@ -1426,38 +1455,52 @@ pub fn title_row_offset(img: &RgbImage, win_h: usize, expect: usize) -> usize {
         for x in (0..w).step_by(2) {
             let i = base + x * 3;
             let (r, g, b) = (img.data[i] as u32, img.data[i + 1] as u32, img.data[i + 2] as u32);
-            // 亮白字或金/红字：海克斯卡名都是这两种，正文是灰白小字、密度低得多
             if r.max(g).max(b) >= 170 || (r >= 150 && r > b + 30) {
                 c += 1;
             }
         }
         rows[y] = c;
     }
-    let sum_at = |top: usize| -> u64 { rows[top..top + win_h].iter().map(|v| *v as u64).sum() };
-    let base = sum_at(expect);
-    // 只在原位附近 ±38px 搜（约 1.5 倍行高）：更远的偏移应该由「整排 y 取中位数」解决
-    const REACH: i32 = 38;
-    let lo = (expect as i32 - REACH).max(0) as usize;
-    let hi = ((expect as i32 + REACH) as usize).min(h - win_h);
-    if hi < lo {
+    // 连成文字带：[start, end)
+    let mut bands: Vec<(usize, usize)> = vec![];
+    let mut y = 0usize;
+    while y < h {
+        if rows[y] < row_floor {
+            y += 1;
+            continue;
+        }
+        let start = y;
+        while y < h && rows[y] >= row_floor {
+            y += 1;
+        }
+        bands.push((start, y));
+    }
+    if bands.is_empty() {
         return expect;
     }
-    let (mut best_top, mut best) = (expect, base);
-    for top in lo..=hi {
-        let v = sum_at(top);
-        if v > best {
-            best = v;
-            best_top = top;
+    // 标题带 = 中心离 expect 最近的高带（≥16px），不允许跨过描述段去猜。
+    const MAX_SHIFT: i32 = 18;
+    const MIN_TITLE_H: usize = 16;
+    let want_c = expect + win_h / 2;
+    let mut best: Option<(usize, i32)> = None; // (top, dist)
+    for (s, e) in bands {
+        let bh = e - s;
+        if bh < MIN_TITLE_H {
+            continue;
+        }
+        let centre = (s + e) / 2;
+        let dist = (centre as i32 - want_c as i32).abs();
+        if dist > MAX_SHIFT {
+            continue;
+        }
+        // 窗口顶部：让带中心落在窗口中心（标题带通常 40~50px，窗口 72px，能包住）。
+        // 用带中心而非带起始行算，否则带顶在 40 时会返回 4，标题反而出框。
+        let top = centre.saturating_sub(win_h / 2).min(h - win_h);
+        if best.map(|(t, d)| dist < d || (dist == d && t > top)).unwrap_or(true) {
+            best = Some((top, dist));
         }
     }
-    // 采样点 = win_h × ceil(w/2)；亮像素至少要占到 2% 才算「这里真的有标题」
-    let samples = (win_h * w.div_ceil(2)) as u64;
-    let floor = (samples as f64 * 0.02) as u64;
-    if best >= floor && (best as f64) > (base as f64) * 1.35 {
-        best_top
-    } else {
-        expect
-    }
+    best.map(|(top, _)| top).unwrap_or(expect)
 }
 
 /// 有槽位读不出来时，把裁框上下挪一挪重读，取匹配分最高的那个位置。
@@ -2066,15 +2109,39 @@ mod tests {
 
     #[test]
     fn title_row_found_when_detector_center_is_off() {
-        // 标题实际在 40~88，检测器给的位置把裁框放在 72 起（只覆盖到 88 的下半截）
+        // 标题实际在 40~88，检测器给的窗口从 72 起（中心 108）—— 偏了 44px，
+        // 超出 ±18px 的合理漂浮范围。此时应保守不动（交给换位重读），
+        // 而不是硬拽过去：远离 expect 的「高亮带」更可能是描述或任务栏。
         let (top, bar) = (40u32, 48u32);
         let img = card_with_text(top, bar, 400, 190);
         let got = title_row_offset(&img, 72, 72);
-        // 要求：调整后的裁框完整包住标题行，而不是像原位那样切掉一半
+        assert_eq!(got, 72, "超出合理范围的偏移不该硬拽");
+    }
+
+    #[test]
+    fn title_row_ignores_long_description_below() {
+        // 回归：标题是 48px 高的一行大字（顶 40），下面 92~170 是三段 20px 的小字。
+        // 描述总亮像素更多，但字高只有标题的一半 —— 不能把裁框拽下去。
+        let mut img = card_with_text(40, 48, 400, 190);
+        let w = 400u32;
+        for (dt, dh) in [(92u32, 20u32), (118, 20), (144, 20)] {
+            for y in dt..dt + dh {
+                for x in (w / 10)..(w * 9 / 10) {
+                    if x % 3 == 0 {
+                        let i = ((y * w + x) * 3) as usize;
+                        img.data[i] = 200;
+                        img.data[i + 1] = 190;
+                        img.data[i + 2] = 160;
+                    }
+                }
+            }
+        }
+        // expect = 40（窗口 40~112，中心 76），标题带中心 64，差 12 在范围内
+        let got = title_row_offset(&img, 72, 40);
+        // 窗口顶 28~44 都能完整包住标题 40~88；关键是别被拽到 92 以下
         assert!(
-            got as u32 <= top && got as u32 + 72 >= top + bar,
-            "裁框没包住标题：窗口顶 {got}，标题 {top}~{}",
-            top + bar
+            (24..=48).contains(&got),
+            "裁框被描述行拽走了：顶 {got}，应留在标题 40 附近"
         );
     }
 

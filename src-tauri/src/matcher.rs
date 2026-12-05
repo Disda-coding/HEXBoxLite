@@ -217,10 +217,31 @@ fn match_official_only(q: &str, raw: &str, ocr_conf: f64, catalog: &Catalog) -> 
 ///
 /// 允许单字：OCR 偶尔只认出头一个字，交给 match_augment 做「唯一前缀」判定；
 /// 模糊匹配对单字仍然只认完全一致，不会放宽长文本的阈值。
+/// 候选 OCR 文本是否可能是一个符文名。
+///
+/// 只查长度不够：裁框偶尔落在卡片描述行 / 客户端任务栏，读出来的句子长度
+/// 恰好合法（如「任务：需求：参与击杀1次。」13 字），会挤进匹配池把槽位占掉。
+/// 目录 278 条里没有任何一条含下面的词，所以可以直接排除。
 pub fn plausible_text(raw: &str) -> bool {
     let n = normalize(raw);
     let len = n.chars().count();
-    (1..=16).contains(&len)
+    if !(1..=16).contains(&len) {
+        return false;
+    }
+    const SENTENCE_MARKERS: &[&str] = &[
+        "任务", "需求", "参与击杀", "击杀", "评价等级", "获得提摩", "获得",
+        "持续时间", "已完成", "进度", "奖励", "挑战", "玩家", "队伍", "回合",
+        "造成伤害", "生命值", "最大生命", "符文", "装备", "金币", "等级时",
+    ];
+    if SENTENCE_MARKERS.iter().any(|m| n.contains(m)) {
+        return false;
+    }
+    // 一句话通常带多个标点/数字，符文名最多一个（如「虚空之杖·强化」）
+    let punct = n.chars().filter(|c| matches!(c, '。' | '，' | '：' | '、' | '；' | '！' | '？')).count();
+    if punct >= 2 {
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -286,6 +307,18 @@ mod tests {
     fn one_char_typo_with_two_candidates_is_rejected() {
         let c = cat_with(&["大法师", "大法帅"]);
         assert!(match_augment("大法币", 0.9, &c, 78.0).is_none());
+    }
+
+    #[test]
+    fn sentence_from_task_bar_rejected() {
+        // 回归：裁框落到任务栏时读出的句子长度合法（13 字），旧版会放行去匹配
+        assert!(!plausible_text("任务：需求：参与击杀1次。"));
+        assert!(!plausible_text("，获得提勇本色。在你法到与评价等级时，自。"));
+        assert!(!plausible_text("玩家造成伤害，获得金币。"));
+        // 真名照常放行，含一个标点/一个数字都可以
+        assert!(plausible_text("沃格勒特的巫师帽"));
+        assert!(plausible_text("更万用的瞄准镜"));
+        assert!(plausible_text("虚空之杖·强化"));
     }
 
     #[test]
