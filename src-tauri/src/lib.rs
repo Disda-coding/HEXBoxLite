@@ -727,6 +727,24 @@ fn auto_check_sources(app: &tauri::AppHandle) {
     use tauri::Emitter;
     let shared = app.state::<Shared>().inner().clone();
 
+    // 全程占住「正在构建」标记：手动「更新数据」和这条启动流程会并发写 catalog.json
+    // 和同一批缓存文件。原来只在重建阶段才置位，L2 阶段和远端比对阶段是裸奔的。
+    {
+        let mut b = shared.data_building.lock().unwrap();
+        if *b {
+            shared.log("已有数据构建在进行，启动检查跳过".into());
+            return;
+        }
+        *b = true;
+    }
+    struct BuildingGuard(Shared);
+    impl Drop for BuildingGuard {
+        fn drop(&mut self) {
+            *self.0.data_building.lock().unwrap() = false;
+        }
+    }
+    let _guard = BuildingGuard(shared.clone());
+
     fn set_check(app: &tauri::AppHandle, shared: &Shared, v: serde_json::Value) {
         *shared.data_check.lock().unwrap() = v;
         let _ = app.emit_to("main", "data-progress", ());
@@ -751,7 +769,7 @@ fn auto_check_sources(app: &tauri::AppHandle) {
     }
 
     let local = shared.catalog.lock().unwrap().as_ref().map(|c| {
-        (c.meta.resg_version.clone(), c.meta.hexdata_build.clone())
+        (c.meta.resg_version.clone(), c.meta.hexdata_build.clone(), c.meta.resg_stamp.clone())
     });
     set_check(app, &shared, serde_json::json!({
         "phase": "checking", "checked_at": "", "remote_resg": "", "remote_hexdata": "",
@@ -759,7 +777,7 @@ fn auto_check_sources(app: &tauri::AppHandle) {
     }));
 
     // 3) 轻量拉远端版本
-    let (remote_resg, remote_hexdata) = match datasource::remote_stamp() {
+    let stamp = match datasource::remote_stamp() {
         Ok(v) => v,
         Err(e) => {
             log::warn!("两源版本检查失败，继续用本地数据：{:#}", e);
@@ -770,41 +788,54 @@ fn auto_check_sources(app: &tauri::AppHandle) {
             return;
         }
     };
+    let remote_resg = stamp.patch.clone();
+    let remote_hexdata = stamp.hex_build.clone();
 
-    let (local_resg, local_hexdata) = local.unwrap_or_default();
+    let (local_resg, local_hexdata, local_stamp) = local.unwrap_or_default();
     // Hexdata 页面偶尔拿不到 build id（改版/超时），空值不能算「有新版本」，
     // 否则每次启动都会误判 stale 并重复跑一次一分钟的全量重建。
     let hex_changed = !remote_hexdata.is_empty() && local_hexdata != remote_hexdata;
-    let stale = local_resg != remote_resg || hex_changed;
+    // ResG 内容指纹：patch 号在整个版本周期里不变，但 ResG 会整站重传（实测
+    // 12-04 18:53 全站文件一起换新，patch 仍是 16.23）。只看 patch 号，同版本内
+    // 的数据更新永远检测不到 —— 本地 173 个英雄详情缓存因此停在 12-01。
+    // 远端指纹拿不到（HEAD 失败）时是空串，与本地空串相等，不会误判。
+    let stamp_changed = !stamp.resg_stamp.is_empty() && local_stamp != stamp.resg_stamp;
+    let stale = local_resg != remote_resg || hex_changed || stamp_changed;
     set_check(app, &shared, serde_json::json!({
         "phase": if stale { "updating" } else { "up-to-date" },
         "checked_at": now_stamp(),
         "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
+        "remote_resg_stamp": stamp.resg_stamp, "local_resg_stamp": local_stamp,
         "stale": stale,
         "message": if stale { "发现新数据，正在更新…" } else { "两个源都是最新" },
     }));
 
     if !stale {
-        shared.log(format!("两源检查：已是最新（ResG {} / Hexdata {}）", remote_resg, remote_hexdata));
+        shared.log(format!(
+            "两源检查：已是最新（ResG {} / 指纹 {} / Hexdata {}）",
+            remote_resg,
+            if stamp.resg_stamp.is_empty() { "无" } else { &stamp.resg_stamp },
+            remote_hexdata
+        ));
         return;
     }
 
     shared.log(format!(
-        "两源检查：本地 {} / {} → 远端 {} / {}，开始重建…",
-        local_resg, local_hexdata, remote_resg, remote_hexdata
+        "两源检查：本地 {} / {} / {} → 远端 {} / {} / {}，开始重建…",
+        local_resg,
+        if local_stamp.is_empty() { "无指纹" } else { &local_stamp },
+        local_hexdata,
+        remote_resg,
+        if stamp.resg_stamp.is_empty() { "无指纹" } else { &stamp.resg_stamp },
+        remote_hexdata
     ));
-    {
-        let mut b = shared.data_building.lock().unwrap();
-        *b = true;
-    }
     let st = shared.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let progress = datasource::Progress {
             log: move |s: String| st.log(s),
         };
-        progress.build(&dir)
+        progress.build_with(&dir, &stamp)
     }));
-    *shared.data_building.lock().unwrap() = false;
     match result {
         Ok(Ok(c)) => {
             shared.log(format!("目录已更新：{} 符文 / {} 英雄", c.augments.len(), c.champions.len()));
@@ -812,6 +843,7 @@ fn auto_check_sources(app: &tauri::AppHandle) {
             set_check(app, &shared, serde_json::json!({
                 "phase": "updated", "checked_at": now_stamp(),
                 "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
+                "remote_resg_stamp": stamp.resg_stamp, "local_resg_stamp": stamp.resg_stamp,
                 "stale": false, "message": "已更新到最新",
             }));
         }

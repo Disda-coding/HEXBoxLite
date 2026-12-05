@@ -340,24 +340,35 @@ pub fn hero_view(d: &DestinyData, hero_id: u64, formulas: &HashMap<u64, FormulaB
 }
 
 /// 缓存是否过期：没有缓存视为过期（首启拉一次）。
-fn cache_is_stale(age_secs: Option<u64>, max_age_secs: u64) -> bool {
+///
+/// `same_day` 是「上次成功拉取是不是今天（本地自然日）」。
+/// 为什么要这一条：纯 24 小时窗口做不到「每天第一次打开读最新」—— 昨天 22:24
+/// 拉过，今天 20:50 打开时 age 只有 22 小时，会被判「仍新鲜」而跳过（实测日志
+/// 「HexBox 数据缓存仍新鲜（19 小时），跳过启动更新」就是这个情况）。
+fn cache_is_stale(age_secs: Option<u64>, max_age_secs: u64, same_day: bool) -> bool {
     match age_secs {
-        Some(a) => a >= max_age_secs,
+        Some(a) => a >= max_age_secs || !same_day,
         None => true,
     }
 }
 
-/// 启动时静默检查：缓存超过 max_age_secs 才请求公开端点；失败只记日志，继续用缓存。
+/// 启动时静默检查：缓存超过 max_age_secs、**或者上次拉取不是今天**才请求公开端点；
+/// 失败只记日志，继续用缓存。
 pub fn auto_refresh_if_stale(data_dir: &Path, max_age_secs: u64) -> Result<bool> {
     let path = cache_path(data_dir);
-    let age_secs = std::fs::metadata(&path)
-        .ok()
-        .and_then(|m| m.modified().ok())
+    let modified = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+    let age_secs = modified
         .and_then(|t| t.elapsed().ok())
         .map(|d| d.as_secs());
-    if !cache_is_stale(age_secs, max_age_secs) {
+    // 上次拉取的本地日期 vs 今天
+    let last_date = modified
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| crate::datasource::date_string_of(d.as_secs() as i64));
+    let today = crate::datasource::local_date_string();
+    let same_day = last_date.as_deref() == Some(today.as_str());
+    if !cache_is_stale(age_secs, max_age_secs, same_day) {
         log::info!(
-            "HexBox 数据缓存仍新鲜（{} 小时），跳过启动更新",
+            "HexBox 数据缓存仍是今天拉的（{} 小时前），跳过启动更新",
             age_secs.unwrap_or(0) / 3600
         );
         return Ok(false);
@@ -380,16 +391,22 @@ mod tests {
 
     #[test]
     fn missing_cache_is_stale() {
-        assert!(cache_is_stale(None, 86_400));
+        assert!(cache_is_stale(None, 86_400, true));
     }
 
     #[test]
     fn fresh_cache_is_not_stale() {
-        assert!(!cache_is_stale(Some(3_600), 86_400));
+        assert!(!cache_is_stale(Some(3_600), 86_400, true));
     }
 
     #[test]
     fn old_cache_is_stale() {
-        assert!(cache_is_stale(Some(90_000), 86_400));
+        assert!(cache_is_stale(Some(90_000), 86_400, true));
+    }
+
+    /// 回归：昨天拉过、今天第一次打开必须刷新，哪怕还不到 24 小时
+    #[test]
+    fn fresh_but_not_today_is_stale() {
+        assert!(cache_is_stale(Some(3_600), 86_400, false));
     }
 }

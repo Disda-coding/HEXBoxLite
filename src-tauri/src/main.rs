@@ -162,6 +162,34 @@ fn main() {
         );
         return;
     }
+    if args.iter().any(|a| a == "--sources") {
+        // 诊断：只查两源指纹 + 本地目录 meta，不下载任何数据、不动缓存。
+        // 用来回答「本地数据到底是不是最新的」，以及「判定依据是什么」。
+        let dir = hexlite_lib::config::data_dir();
+        println!("数据目录: {}", dir.display());
+        match hexlite_lib::datasource::remote_stamp() {
+            Ok(s) => {
+                println!("远端 ResG patch   : {}", s.patch);
+                println!("远端 ResG 指纹    : {}", if s.resg_stamp.is_empty() { "（拿不到）" } else { &s.resg_stamp });
+                println!("远端 Hexdata build: {}", if s.hex_build.is_empty() { "（拿不到）" } else { &s.hex_build });
+                match hexlite_lib::catalog::Catalog::load(&dir) {
+                    Ok(c) => {
+                        println!("本地 ResG patch   : {}", c.meta.resg_version);
+                        println!("本地 ResG 指纹    : {}", if c.meta.resg_stamp.is_empty() { "（无）" } else { &c.meta.resg_stamp });
+                        println!("本地 Hexdata build: {}", if c.meta.hexdata_build.is_empty() { "（无）" } else { &c.meta.hexdata_build });
+                        println!("本地目录生成于    : {}", c.meta.generated_at);
+                        let stale = c.meta.resg_version != s.patch
+                            || (!s.hex_build.is_empty() && c.meta.hexdata_build != s.hex_build)
+                            || (!s.resg_stamp.is_empty() && c.meta.resg_stamp != s.resg_stamp);
+                        println!("结论              : {}", if stale { "本地已过期，下次启动会重建" } else { "本地是最新的" });
+                    }
+                    Err(e) => println!("本地目录读取失败: {:#}", e),
+                }
+            }
+            Err(e) => println!("两源指纹查询失败: {:#}", e),
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--fetch") {
         // 仅抓取数据并构建目录（不启动 GUI），用于命令行验证数据源
         let dir = hexlite_lib::config::data_dir();

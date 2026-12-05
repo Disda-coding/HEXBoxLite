@@ -10,6 +10,13 @@ pub struct CatalogMeta {
     pub generated_at: String,
     pub resg_version: String,
     pub hexdata_build: String,
+    /// ResG CDN 的内容指纹（versions.js 的 ETag，退化用 Last-Modified）。
+    ///
+    /// 为什么需要：patch 号在整个版本周期里不变，而 ResG 会反复重新采集并整站
+    /// 重传（实测 12-04 18:53 全站文件一起换新，versions.js 首条 collectedAt
+    /// 仍是 12-01）。只看 patch 号，同版本内的数据更新永远检测不到。
+    #[serde(default)]
+    pub resg_stamp: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

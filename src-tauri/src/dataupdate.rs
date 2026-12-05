@@ -149,12 +149,43 @@ fn replace_file(staged: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 本地 catalog.json 的生成时间（没有 / 读不出来就是空串）
+fn local_catalog_generated_at(data_dir: &Path) -> String {
+    std::fs::read_to_string(data_dir.join("catalog.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("meta").and_then(|m| m.get("generated_at")).and_then(|x| x.as_str()).map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// 只接受 `YYYY-MM-DDTHH:MM:SSZ` 这种定长 UTC 串，避免格式不一致时按字典序乱比
+fn is_iso_utc(s: &str) -> bool {
+    s.len() == 20 && s.ends_with('Z') && s.as_bytes().get(10) == Some(&b'T')
+}
+
 /// 检查并应用数据更新。返回是否真的更新了。
 pub fn check_and_apply(data_dir: &Path, url: &str) -> Result<bool> {
     let manifest = fetch_manifest(url)?;
     let local = local_version(data_dir);
     if !local.is_empty() && local == manifest.version {
         log::info!("数据已是最新（{}）", local);
+        return Ok(false);
+    }
+    // 别用更旧的数据包盖掉更新的本地目录。
+    //
+    // 场景：用户点「更新数据」从 ResG 重建过（generated_at 是刚才），而仓库上的包
+    // 是昨天生成的。原来的逻辑只看清单版本号，包一换版就把本地更新的目录盖掉，
+    // 随后的两源检查又只比 patch 号 → 判「不 stale」→ 新数据永久丢失。
+    // 跳过 L2 是安全的：真缺新版本时后面的 ResG 指纹检查会判 stale 并重建。
+    let local_gen = local_catalog_generated_at(data_dir);
+    let remote_gen = manifest.generated_at.trim();
+    if is_iso_utc(remote_gen) && is_iso_utc(&local_gen) && remote_gen < local_gen.as_str() {
+        log::info!(
+            "数据包 {}（生成于 {}）比本地目录（生成于 {}）旧，跳过覆盖",
+            manifest.version,
+            remote_gen,
+            local_gen
+        );
         return Ok(false);
     }
     let incoming = data_dir.join(INCOMING_DIR);

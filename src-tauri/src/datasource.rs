@@ -24,9 +24,22 @@ pub struct Progress<F: Fn(String)> {
     pub log: F,
 }
 
+/// 远端两源的轻量版本指纹。三个字段都只用于「本地数据是不是过期了」的判断。
+#[derive(Debug, Clone, Default)]
+pub struct RemoteStamp {
+    /// ResG 最新 patch 号
+    pub patch: String,
+    /// Hexdata 页面上的 build id（取不到就是空串，空值不能算「有新版本」）
+    pub hex_build: String,
+    /// ResG CDN 内容指纹：versions.js 的 ETag，退化用 Last-Modified。
+    /// patch 号在整个版本周期里不变，而 ResG 会整站重传（实测 12-04 18:53
+    /// 全站文件一起换新），只看 patch 号会漏掉同版本内的数据更新。
+    pub resg_stamp: String,
+}
+
 /// 轻量检查两个源的远端版本：只拉 ResG 版本列表 + Hexdata build id，
 /// 不拉 173 个英雄详情。用于启动时判断本地 catalog 是否过期。
-pub fn remote_stamp() -> Result<(String, String)> {
+pub fn remote_stamp() -> Result<RemoteStamp> {
     let client = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
     // get_text / get_json_esm 是 Progress 的关联函数（不带 self），不能当实例方法调。
     // F 只用于 build() 的进度回调，这里给个空实现即可。
@@ -38,6 +51,14 @@ pub fn remote_stamp() -> Result<(String, String)> {
         .first()
         .map(|v| v.version.clone())
         .ok_or_else(|| anyhow!("ResG 无可用版本"))?;
+    log::debug!(
+        "ResG 最新 patch {}（采集于 {}）",
+        patch,
+        versions.first().map(|v| v.collected_at.as_str()).unwrap_or("?")
+    );
+    // 内容指纹：HEAD 一次 versions.js 拿 ETag / Last-Modified，不下载正文（260 字节，
+    // 但意义在于「CDN 上的东西换没换」，与 patch 号无关）。
+    let resg_stamp = head_stamp(&client, &format!("{}/versions.js", RESG_CDN));
     // Hexdata 的 build id 在页面一个属性里，取到即停，不解析整张表
     let html = P::get_text(&client, &format!("{}/augments", HEXDATA_SITE))?;
     let hex_build = html
@@ -47,7 +68,73 @@ pub fn remote_stamp() -> Result<(String, String)> {
         .unwrap_or("")
         .trim()
         .to_string();
-    Ok((patch, hex_build))
+    Ok(RemoteStamp { patch, hex_build, resg_stamp })
+}
+
+/// HEAD 一次拿内容指纹：优先 ETag，其次 Last-Modified；都拿不到返回空串
+/// （空串与本地空串相等，不会误判成「有更新」）。
+fn head_stamp(client: &ureq::Agent, url: &str) -> String {
+    let resp = match client.head(url).set("User-Agent", UA).call() {
+        Ok(r) => r,
+        Err(e) => {
+            log::debug!("HEAD {} 失败（不影响版本判断）: {}", url, e);
+            return String::new();
+        }
+    };
+    let pick = |name: &str| {
+        resp.header(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    pick("ETag").or_else(|| pick("Last-Modified")).unwrap_or_default()
+}
+
+/// 远端指纹变了就把按 patch 命名的缓存清掉。
+///
+/// 这些缓存原本**永不失效**：`resg_hero_{patch}_{id}.json` /
+/// `hexdata_items_{patch}_{id}.json` 只在文件不存在时才下载。于是同一 patch 内
+/// ResG 重新采集后，即使触发了重建，173 个英雄详情也全部走旧文件 —— 实测本地
+/// 173 个英雄详情缓存全部停在 12-01 23:05，而 CDN 12-04 18:53 就整站换新了。
+fn purge_stale_caches(cache_dir: &Path, old_stamp: &str, new_stamp: &str) -> usize {
+    if old_stamp == new_stamp {
+        return 0;
+    }
+    let Ok(rd) = std::fs::read_dir(cache_dir) else { return 0 };
+    let mut removed = 0usize;
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        let is_cache = (name.starts_with("resg_hero_") || name.starts_with("hexdata_items_"))
+            && name.ends_with(".json");
+        if !is_cache {
+            continue;
+        }
+        if std::fs::remove_file(ent.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    log::info!(
+        "远端内容指纹变化（{} → {}）：清掉 {} 个英雄/出装缓存，重新拉取",
+        if old_stamp.is_empty() { "无" } else { old_stamp },
+        if new_stamp.is_empty() { "无" } else { new_stamp },
+        removed
+    );
+    removed
+}
+
+/// 本机当前日期（UTC+8），`YYYY-MM-DD`。用于「每天第一次打开」的判定。
+pub fn local_date_string() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    date_string_of((secs + 8 * 3600) as i64)
+}
+
+/// 某个 Unix 时间戳（秒）对应的 UTC+8 日期
+pub fn date_string_of(secs: i64) -> String {
+    let days = secs.div_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
 impl<F: Fn(String)> Progress<F> {
@@ -70,18 +157,32 @@ impl<F: Fn(String)> Progress<F> {
     }
 
     pub fn build(&self, cache_dir: &Path) -> Result<Catalog> {
+        // CLI / 手动路径：自己查一次远端指纹再构建
+        let stamp = remote_stamp()?;
+        self.build_with(cache_dir, &stamp)
+    }
+
+    /// 用已查好的远端指纹构建目录。启动流程里 `remote_stamp()` 已经查过一次，
+    /// 直接传进来省掉重复请求。
+    pub fn build_with(&self, cache_dir: &Path, stamp: &RemoteStamp) -> Result<Catalog> {
         let client = Self::client()?;
         std::fs::create_dir_all(cache_dir)?;
 
-        // ---- ResG ----
-        (self.log)("ResG: 获取版本列表…".into());
-        let versions: Vec<VersionInfo> = serde_json::from_value(Self::get_json_esm(&client, &format!("{}/versions.js", RESG_CDN))?)?;
-        let latest = versions.first().ok_or_else(|| anyhow!("ResG 无可用版本"))?;
-        (self.log)(format!("ResG: 当前版本 {}", latest.version));
+        // 远端内容指纹变了 → 按 patch 命名的英雄/出装缓存全部作废。
+        // 旧指纹从磁盘上现有的 catalog.json 里读（内嵌的官方名单不带 meta）。
+        let old_stamp = std::fs::read_to_string(cache_dir.join("catalog.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("meta").and_then(|m| m.get("resg_stamp")).and_then(|x| x.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        purge_stale_caches(cache_dir, &old_stamp, &stamp.resg_stamp);
 
-        let champs_doc = Self::get_json_esm(&client, &format!("{}/versions/{}/champions.js", RESG_CDN, latest.version))?;
-        let augs_doc = Self::get_json_esm(&client, &format!("{}/versions/{}/augments.js", RESG_CDN, latest.version))?;
-        let patch = latest.version.clone();
+        // ---- ResG ----
+        (self.log)(format!("ResG: 当前版本 {}（指纹 {}）", stamp.patch, if stamp.resg_stamp.is_empty() { "无" } else { &stamp.resg_stamp }));
+        let patch = stamp.patch.clone();
+
+        let champs_doc = Self::get_json_esm(&client, &format!("{}/versions/{}/champions.js", RESG_CDN, patch))?;
+        let augs_doc = Self::get_json_esm(&client, &format!("{}/versions/{}/augments.js", RESG_CDN, patch))?;
 
         let mut champions: Vec<Champion> = vec![];
         let mut champ_wr: HashMap<u64, f64> = HashMap::new();
@@ -245,6 +346,7 @@ impl<F: Fn(String)> Progress<F> {
             generated_at: chrono_like_now(),
             resg_version: patch,
             hexdata_build: hex_build,
+            resg_stamp: stamp.resg_stamp.clone(),
         };
         let mut cat = Catalog {
             meta,
@@ -311,10 +413,21 @@ impl<F: Fn(String)> Progress<F> {
     /// Riot Data Dragon 的中文装备字典：item id → 装备名
     fn fetch_item_names(&self, client: &ureq::Agent, cache_dir: &Path) -> Result<HashMap<u32, String>> {
         let cache = cache_dir.join("ddragon_item_names.json");
+        // 装备名跟着游戏版本走，新装备上线后老字典会缺名字。原来是「存在就永远用」，
+        // 加个 7 天 TTL：新版本上线一周内自动跟上。
+        const ITEM_NAMES_TTL_SECS: u64 = 7 * 24 * 3600;
         if cache.exists() {
-            if let Ok(m) = serde_json::from_str::<HashMap<u32, String>>(&std::fs::read_to_string(&cache)?) {
-                if !m.is_empty() {
-                    return Ok(m);
+            let fresh = std::fs::metadata(&cache)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs() < ITEM_NAMES_TTL_SECS)
+                .unwrap_or(false);
+            if fresh {
+                if let Ok(m) = serde_json::from_str::<HashMap<u32, String>>(&std::fs::read_to_string(&cache)?) {
+                    if !m.is_empty() {
+                        return Ok(m);
+                    }
                 }
             }
         }
@@ -534,6 +647,10 @@ fn parse_ra_row(a: &[Value]) -> Option<HeroAugmentStat> {
 #[derive(Deserialize)]
 struct VersionInfo {
     version: String,
+    /// ResG 自己的采集时间。patch 号不变但这个字段会随重新采集前进，
+    /// 只用于日志佐证，过期判定靠 ETag。
+    #[serde(default, rename = "collectedAt")]
+    collected_at: String,
 }
 
 #[derive(Deserialize)]
