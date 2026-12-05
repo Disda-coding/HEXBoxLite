@@ -139,7 +139,7 @@ score = clamp(base + adj, 0, 100)
 
 ## 选人界面英雄胜率
 进入海克斯大乱斗选人界面（三选一还没出现）时，程序会 OCR 客户端左侧 5 行英雄名（客户端 UI 固定 1280×720 设计、等比居中，行距 79），用英雄目录匹配后，在每行名字右侧贴一条胜率标签：`英雄称号 + 全网胜率 + T 级`，低于 49% 的胜率标红。命中 ≥3 个英雄才认为是选人界面，避免在大厅/结算界面误显示；内容不变不重绘，同样有防闪烁。
-- **不需要管理员权限**：这条路看的是客户端窗口画面（`RCLIENT`），不依赖 LCU。国服 lockfile 是 0 字节、`LeagueClientUx` 以管理员启动时，普通权限根本读不到选人会话，所以画面识别是默认兜底；LCU 能连上时优先用 LCU 那份（信息更全，含敌方与替补席）。
+- **识别本身不需要管理员权限**：这条路看的是客户端窗口画面（`RCLIENT`），不依赖 LCU。不过程序启动时会自检权限并自动请求管理员（见「选人浮层」），用于读更全的 LCU 选人会话；如果拒绝 UAC，画面识别仍可在普通权限下工作。国服 lockfile 是 0 字节、`LeagueClientUx` 以管理员启动时，普通权限根本读不到选人会话，所以画面识别是默认兜底；LCU 能连上时优先用 LCU 那份（含敌方与替补席）。
 - **坐标对不上时**：程序会把客户端窗口截图存到 `%LOCALAPPDATA%\HexLite\debug\champ_select_client.png`（每进程最多两次），照着这张图就能校准 5 行英雄名的位置。也可先用 `hexlite.exe --heroes-image <截图>` 单独验证识别率。
 
 ## 选人浮层（Champ Select HUD）
@@ -148,8 +148,8 @@ score = clamp(base + adj, 0, 100)
 
 - **数据来源**：LCU 只读接口 `/lol-champ-select/v1/session`（`myTeam` / `theirTeam` / `benchChampions` / `localPlayerCellId`），700ms 轮询，只在 `phase == ChampSelect` 时显示，出选人就自动收起。
 - **不进选人也能看**：控制台「02 手活 → 选人浮层」点一下即用样例数据亮 12 秒；或 `hexlite.exe --picker-preview` 启动即预览。
-- **权限门槛（重要）**：国服/WeGame 客户端把 `lockfile` 写成 0 字节，且 `LeagueClientUx.exe` 以管理员启动，普通权限读不到它的命令行。程序按 `lockfile → 进程命令行（PEB）→ PowerShell` 三路找连接；都失败时控制台会显示原因，并出现「以管理员重启」按钮。**需要选人浮层时请用管理员身份运行**（右键 exe → 属性 → 兼容性 → 以管理员身份运行此程序，可一劳永逸）。
-- **排障**：`hexlite.exe --picker-status` 打印是否管理员、连接来源、当前阶段与选人会话内容，不启动界面。
+- **权限门槛与自动提权**：国服/WeGame 客户端把 `lockfile` 写成 0 字节，且 `LeagueClientUx.exe` 以管理员启动，普通权限读不到它的命令行。程序按 `lockfile → 进程命令行（PEB）→ PowerShell` 三路找连接。**GUI 启动时自检：普通权限会弹 UAC 请求提权，拉起管理员实例后当前实例退出**（提权实例带 `--elevated` 标记，不会反复弹窗）。如果点了「否」，程序仍以普通权限运行，控制台会显示原因并出现「以管理员重启」按钮，点它可重试。命令行子命令（如 `--picker-status`）不触发提权。想完全不弹 UAC，可右键 exe → 属性 → 兼容性 → 勾选「以管理员身份运行此程序」。
+- **排障**：`hexlite.exe --picker-status` 打印是否管理员、连接来源、当前阶段与选人会话内容，不启动界面；启动提权结果记在 `%LOCALAPPDATA%\HexLite\startup_elevate.log`。
 
 
 ## 名册页：每个英雄的双信源胜率

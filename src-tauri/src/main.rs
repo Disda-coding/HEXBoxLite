@@ -389,9 +389,49 @@ fn main() {
         println!("采样结束，共保存 {} 个样本", saved);
         return;
     }
+    // 启动自检：国服 lockfile 常被清空，选人浮层必须读管理员级客户端进程命令行。
+    // 普通权限启动 GUI 时自动拉起一个管理员实例后退出；子命令已在上面 return，不会被弹 UAC。
+    ensure_admin_once(&args);
     hide_console();
     hexlite_lib::run().expect("HexLite 启动失败");
 }
+
+/// 启动自检：普通权限时请求 UAC 提权并退出当前实例。
+/// 提权后的实例带 `--elevated` 标记，不会再次自检；用户拒绝 UAC 时写日志并继续普通权限运行。
+#[cfg(windows)]
+fn ensure_admin_once(args: &[String]) {
+    if hexlite_lib::lcu::is_admin() || args.iter().any(|a| a == "--elevated") {
+        return;
+    }
+    let note = |s: &str| {
+        if let Ok(dir) = hexlite_lib::config::app_dir() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let line = format!("[{ts}] {s}\n");
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("startup_elevate.log"))
+            {
+                use std::io::Write;
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+    };
+    note("普通权限启动，请求管理员提权");
+    match hexlite_lib::picker::relaunch_as_admin_with_args("--elevated") {
+        Ok(()) => {
+            note("已拉起管理员实例，当前实例退出");
+            std::process::exit(0);
+        }
+        Err(e) => note(&format!("提权失败或用户取消：{e}；继续以普通权限运行")),
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_admin_once(_args: &[String]) {}
 
 /// GUI 启动时把自己那块控制台窗口藏掉（CLI 子命令仍保留输出）
 #[cfg(windows)]

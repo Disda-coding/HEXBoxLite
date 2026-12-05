@@ -1370,7 +1370,7 @@
         if (!window.__pkHint) {
           window.__pkHint = 1;
           $('debugOut').textContent =
-            `选人浮层连不上客户端：${p.error}\n客户端以管理员运行，HexLite 需要同等权限（点「以管理员重启」）。`;
+            `选人浮层连不上客户端：${p.error}\n客户端以管理员运行，HexLite 需要同等权限。启动时会自动请求提权；若刚才取消了 UAC，可点「以管理员重启」重试。`;
         }
       } else {
         $('btnAdmin').style.display = 'none';

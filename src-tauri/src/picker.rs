@@ -452,6 +452,12 @@ pub fn preview(app: &tauri::AppHandle) {
 
 /// 以管理员身份重启自己（读客户端进程命令行需要同等权限）
 pub fn relaunch_as_admin() -> Result<(), String> {
+    relaunch_as_admin_with_args("")
+}
+
+/// 以管理员身份重启自己，并带上启动参数。
+/// 启动自检传 `--elevated` 标记，让提权后的实例跳过自检，避免反复弹 UAC。
+pub fn relaunch_as_admin_with_args(params: &str) -> Result<(), String> {
     #[cfg(windows)]
     unsafe {
         #[link(name = "shell32")]
@@ -469,11 +475,12 @@ pub fn relaunch_as_admin() -> Result<(), String> {
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
         let op = wide("runas");
         let file = wide(&exe.to_string_lossy());
+        let param_buf = wide(params);
         let ret = ShellExecuteW(
             0,
             op.as_ptr(),
             file.as_ptr(),
-            std::ptr::null(),
+            param_buf.as_ptr(),
             std::ptr::null(),
             1, // SW_SHOWNORMAL
         );
@@ -486,6 +493,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = params;
         Err("仅支持 Windows".into())
     }
 }
