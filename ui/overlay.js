@@ -86,12 +86,8 @@
     // 模糊匹配低于 90 分就挂「疑似」并把原文摊出来，别让 0.9 的观感骗人。
     const lowMatch = (c.match_score == null ? 100 : c.match_score) < 90;
     const suspect = lowMatch ? '<span class="q suspect">疑似</span>' : '';
-    // ResG 全网胜率 + 本英雄相对基线的差（正红负绿，国内涨跌惯例）
-    //
-    // 这一行有两个不同口径的数，标清楚否则一定会误读：
-    //   大数字 = 该符文**全网**胜率（所有英雄一起算）
-    //   ▲/▼   = **本英雄**带这个符文 − 这个英雄自己的基线（顶栏有「基线 xx.x%」）
-    // 所以「全网胜率比隔壁低却是红色」是正常的：那个符文在这个英雄身上远高于基线。
+    // 卡片上只有两个胜率：**本英雄**带这个符文的胜率（大数字）和顶栏的**基线**，
+    // 箭头就是两者之差（正红负绿，国内涨跌惯例）。全网胜率只在悬停提示里出现。
     //
     // 箭头取「屏幕上显示的那两个数之差」，不是原始差值直接取整 —— 否则用户心算
     // 会对不上：hero 52.14% / base 51.66% 时原始差 0.48 → 显示 0.5，但屏幕上
@@ -116,12 +112,17 @@
     const dTag = d == null ? ''
       : flat ? `<i class="flat" title="${esc(tip)}">≈${Math.abs(d).toFixed(1)}</i>`
         : `<i class="${d >= 0 ? 'hi' : 'lo'}" title="${esc(tip)}">${d >= 0 ? '▲' : '▼'}${Math.abs(d).toFixed(1)}</i>`;
-    const heroWr = c.hero_wr == null ? '' : `本英雄 ${pct(c.hero_wr)}`;
-    // 这一行可用宽度只有 ~289px（360px 卡 − 内边距 − 39px 缩进），量过预算：
-    // 「全网 51.8%」+「▲0.4」+「本英雄 52.1% · 8.6 万局」会撑破。
-    // 所以有本英雄胜率时优先放它（它才是和 delta 配对的数），局数退让；
-    // 没有本英雄数据时（base-only）仍显示局数。完整局数在控制台面板里一直都在。
-    const tail = heroWr || games(c.games);
+    // 这一行只放两个数：**本英雄**胜率（大数字）+ 相对基线的箭头。
+    // 顶栏有「基线 xx.x%」，于是屏幕上就是「基线 51.7% → 本英雄 52.1% = ▲0.4」，
+    // 正是用户要的心算关系。全网胜率挪进悬停提示 —— 基线 / 本英雄 / 全网三个胜率
+    // 同屏必然误读（用户已经两次把大数字当成"这个符文在我身上的胜率"）。
+    // 认不出英雄、或该英雄没有这个符文的统计时退回全网胜率，此时没有箭头。
+    const hasHero = c.hero_wr != null;
+    const bigVal = hasHero ? c.hero_wr : c.wr;
+    const bigTip = hasHero
+      ? `本英雄 ${pct(c.hero_wr)}（${games(c.hero_games)}）· 全网 ${pct(c.wr)}（${games(c.games)}）`
+      : `全网 ${pct(c.wr)}（${games(c.games)}）· 该英雄没有这个符文的统计`;
+    const tail = hasHero ? games(c.hero_games) : games(c.games);
 
     return `<article class="tk ${rankCls}">
       <div class="rk">${rankTxt}</div>
@@ -133,7 +134,7 @@
         <span class="num">${whole}<small>.${frac}</small></span>
         <span class="tag ${labelCls(c.label)}">${esc(c.label || '—')}</span>
       </div>
-      <div class="rw">全网 <b>${pct(c.wr)}</b>${dTag}<span class="gm">${tail}</span></div>
+      <div class="rw"><span title="${esc(bigTip)}">${hasHero ? '本英雄' : '全网'}</span> <b>${pct(bigVal)}</b>${dTag}<span class="gm">${tail}</span></div>
       ${c.rank === 1 ? '<span class="pick">选它</span>' : ''}
     </article>`;
   }
