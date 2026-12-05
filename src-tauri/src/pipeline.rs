@@ -56,6 +56,11 @@ pub struct Engine {
     /// 最近一次看到成排卡位（选卡界面）的时间：用于自适应轮询 ——
     /// 只有这个时间还热的时候才按全速抓屏，其余时间放慢，别整局都在抓 2.5 次/秒。
     pub last_offer_at: Option<Instant>,
+    /// 本轮海克斯第一次被看到（闸门放行 + 检测器给出成排卡位）的时刻。
+    /// 只用来量测「海克斯出现 → 浮层上屏」的端到端延迟，写进日志。
+    pub offer_seen_at: Option<Instant>,
+    /// 这一轮的首次上屏延迟是否已经记过日志（每轮只记一条，避免刷屏）
+    pub offer_latency_logged: bool,
     /// 检测器上一次给出的卡片几何，归一化到客户区：(各卡中心 x 比例, 中间卡 y 比例)。
     /// 条带闸门用它决定「去哪几条带上采样」，不依赖分辨率。
     pub gate_geom: Option<(Vec<f32>, f32)>,
@@ -115,6 +120,8 @@ impl Default for Engine {
             last_hint_seen: false,
             last_hint_check: None,
             last_offer_at: None,
+            offer_seen_at: None,
+            offer_latency_logged: false,
             gate_geom: None,
             last_detector_at: None,
             gear_geom: None,
@@ -140,11 +147,41 @@ pub fn create_overlay(app: &tauri::AppHandle) -> tauri::Result<()> {
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
+        // 浮层绝不能抢游戏的键盘焦点（WS_EX_NOACTIVATE）。出装窗一开始就设了，
+        // 浮层漏了：show() 的一瞬间焦点可能被 WebView2 拿走，表现就是「海克斯出来时
+        // 游戏卡一下 / 按键没反应」。鼠标穿透由 set_ignore_cursor_events 负责。
+        .focusable(false)
         .visible(false)
         .shadow(false)
         .build()?;
     win.set_ignore_cursor_events(true)?;
     Ok(())
+}
+
+/// 浮层预热：WebView2 窗口第一次 show 要建合成层 + 首帧绘制，这一下的开销原本
+/// 正好压在「第一个海克斯上屏」那一刻。启动后把它放到屏幕外 show 一次再收掉，
+/// 真上屏时就是热的。
+///
+/// 只在没有真实上屏时收窗：预热窗口期内若刚好出了推荐，show_at 已经把窗口
+/// 挪到真实位置并 show 了，这时不能再 hide。
+pub fn prewarm_overlay(app: &tauri::AppHandle) {
+    let h = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let Some(win) = overlay(&h) else { return };
+        let _ = win.set_position(tauri::PhysicalPosition::new(-20000, -20000));
+        let _ = win.show();
+        std::thread::sleep(Duration::from_millis(400));
+        let real_shown = h
+            .state::<Shared>()
+            .engine
+            .lock()
+            .map(|e| e.shown_geom.is_some())
+            .unwrap_or(false);
+        if !real_shown {
+            let _ = win.hide();
+        }
+    });
 }
 
 fn overlay(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
@@ -562,6 +599,14 @@ fn looks_like_offer(crops: &[Crop]) -> bool {
 /// 特殊画质/滤镜下判错了，最多 4 秒后也会真跑一次检测器把画面找回来。
 const GATE_FORCE_MS: u64 = 4_000;
 
+/// 还没成功定位过卡位（`gate_geom` 为 None）时的强制放行间隔。
+///
+/// 首次进海克斯时闸门只能按默认三卡布局去采样，这个「默认」在 4 卡局、窗口化、
+/// 非 16:9 下都可能落空；落空后原本要等 4 秒才被强制放行抓到 —— 这就是用户说的
+/// 「第一个海克斯出来要等比较久」。几何未知时把兜底间隔缩到 1 秒：一次全量检测
+/// ≈ 整窗抓屏 11~20ms + 检测器 9ms ≈ 30ms，1 秒一次约占单核 3%，可以接受。
+const GATE_FORCE_MS_NO_GEOM: u64 = 1_000;
+
 /// 三张卡：横向三等分（中心在 1/6、3/6、5/6）
 const GATE_LAYOUT_3: [f32; 3] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
 /// 四张卡：以中间为轴、间距 0.19 屏宽（26.23「Maestro」的四卡与三卡同尺寸同间距）
@@ -590,8 +635,11 @@ fn offer_band_gate(state: &Shared, force: bool) -> bool {
         let e = state.engine.lock().unwrap();
         (e.gate_geom.clone(), e.last_detector_at)
     };
+    // 几何未知时兜底间隔更短（见 GATE_FORCE_MS_NO_GEOM）
+    let known = matches!(&geom, Some((xs, _)) if xs.len() >= 3);
+    let force_ms = if known { GATE_FORCE_MS } else { GATE_FORCE_MS_NO_GEOM };
     let overdue = last
-        .map(|t| t.elapsed() >= Duration::from_millis(GATE_FORCE_MS))
+        .map(|t| t.elapsed() >= Duration::from_millis(force_ms))
         .unwrap_or(true);
     if force || overdue {
         return true;
@@ -601,9 +649,11 @@ fn offer_band_gate(state: &Shared, force: bool) -> bool {
         return true;
     }
     // 优先用检测器上次真正给出的位置（分辨率无关）；没有就按行业排布估一遍。
-    let (xs, fy) = match geom {
-        Some((xs, y)) if xs.len() >= 3 => (xs, y),
-        _ => (gate_centers(3), GATE_ROW_Y),
+    // 几何未知时**同时**按三卡和四卡两套布局各判一次取命中多的：海克斯大乱斗
+    // 第 4 轮起是 4 张卡，只按三等分采样会正好落在卡缝里，闸门永远判「不像」。
+    let (layouts, fy): (Vec<Vec<f32>>, f32) = match geom {
+        Some((xs, y)) if xs.len() >= 3 => (vec![xs], y),
+        _ => (vec![gate_centers(3), gate_centers(4)], GATE_ROW_Y),
     };
     let bw = ((rw as f32 * 0.17).round() as i32).clamp(220, 620).min(rw);
     let bh = ((rh as f32 * 0.062).round() as i32).clamp(48, 90).min(rh);
@@ -615,17 +665,29 @@ fn offer_band_gate(state: &Shared, force: bool) -> bool {
     // 而 2560×90 也就 18ms —— 成本几乎与面积无关，卡在「等下一帧」上），
     // 抓三次等于把这个延迟付三遍。一次抓完整行，闸门从 ~50ms 降到 ~18ms。
     let Ok(band) = capture::capture_rect_band(rx, by, rw, bh) else { return true };
-    let mut hits = 0usize;
-    for fx in xs.iter() {
-        let cx = (rw as f32 * fx).round() as i32;
-        let x = (cx - bw / 2).clamp(0, (rw - bw).max(0));
-        let Ok(img) = grab_rect_of(&band, x, 0, bw as u32, bh as u32) else { continue };
-        let c = analyze(img);
-        if c.std > 8.0 && c.gold > 0.002 && c.gold < 0.5 {
-            hits += 1;
+    let mut best = 0usize;
+    for xs in &layouts {
+        let mut hits = 0usize;
+        for fx in xs.iter() {
+            let cx = (rw as f32 * fx).round() as i32;
+            let x = (cx - bw / 2).clamp(0, (rw - bw).max(0));
+            let Ok(img) = grab_rect_of(&band, x, 0, bw as u32, bh as u32) else { continue };
+            let c = analyze(img);
+            if c.std > 8.0 && c.gold > 0.002 && c.gold < 0.5 {
+                hits += 1;
+            }
         }
+        best = best.max(hits);
     }
-    let like = hits >= 2;
+    let like = best >= 2;
+    log::debug!(
+        "闸门：几何{} 命中 {}/{}（试了 {} 套布局）→ {}",
+        if known { "已知" } else { "未知" },
+        best,
+        layouts.first().map(|l| l.len()).unwrap_or(0),
+        layouts.len(),
+        if like { "放行" } else { "拦下" }
+    );
     if !like {
         let mut e = state.engine.lock().unwrap();
         if !e.overlay_visible || !e.in_round {
@@ -649,6 +711,10 @@ fn signature(crops: &[Crop]) -> u64 {
 pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
     let state = app.state::<Shared>();
     let s = state.settings.lock().unwrap().clone();
+    // 「是不是在大乱斗对局里」读的是 picker 缓存好的 LCU 快照，零成本。
+    // 刻意在拿 engine 锁**之前**问：避免 engine → picker 的锁嵌套（picker 里
+    // 也有拿 engine 锁的地方，虽然目前没有反向嵌套，但别给以后留坑）。
+    let aram = in_aram_game();
     let mut e = state.engine.lock().unwrap();
     if !e.enabled {
         return None;
@@ -667,7 +733,15 @@ pub fn tick(app: &tauri::AppHandle) -> Option<Recommendation> {
             .last_offer_at
             .map(|v| v.elapsed() < Duration::from_millis(4000))
             .unwrap_or(false);
-        let interval_ms = if in_offer_window { 150 } else { s.poll_interval_ms.clamp(150, 2000) };
+        // 首次进海克斯时 `last_offer_at` 还是 None，全速轮询要等「见过卡位」才生效，
+        // 于是**第一个**海克斯反而比后面的刷新慢一档（本机 250ms vs 150ms）。
+        // 改成只要确实在大乱斗对局里就按 150ms 轮询：闸门把非选卡的一轮压到 ~7ms，
+        // 战斗期多跑几次的代价很小，而首个海克斯能早 100ms 被发现。
+        let interval_ms = if in_offer_window || aram {
+            150
+        } else {
+            s.poll_interval_ms.clamp(150, 2000)
+        };
         if t.elapsed() < Duration::from_millis(interval_ms) {
             return None;
         }
@@ -972,7 +1046,20 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
 
     // 检测器给出成排卡位 = 选卡界面开着：把轮询切回全速，并保持 4 秒
     // （覆盖翻牌/重抽动画和选完的收尾），之后自动回落到慢速。
-    state.engine.lock().unwrap().last_offer_at = Some(Instant::now());
+    {
+        let mut e = state.engine.lock().unwrap();
+        // 距上次见卡位超过 4s 就当「新一轮海克斯」：记下第一次被看到的时刻，
+        // 上屏时打一条端到端延迟日志 —— 「第一个海克斯慢」到底慢在哪，靠这条量。
+        let is_new = e
+            .last_offer_at
+            .map(|t| t.elapsed() >= Duration::from_millis(4000))
+            .unwrap_or(true);
+        if is_new {
+            e.offer_seen_at = Some(Instant::now());
+            e.offer_latency_logged = false;
+        }
+        e.last_offer_at = Some(Instant::now());
+    }
 
     // 进入三选一：退出英雄列表模式
     {
@@ -1044,18 +1131,22 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
             }
         }
         let engine = ocr_guard.as_mut().unwrap();
-        // CTC 目录打分索引：按字典 + 目录编码一次；目录或引擎换了就重建
+        // CTC 目录打分索引：按字典 + 目录编码一次；目录或引擎换了就重建。
+        // 用目录代次判断而不是「候选条数 ≠ 目录条数」：后者在目录改了名字但条数不变时
+        // 会一直用旧索引（预热与启动数据更新是并发的，很容易拿到旧目录）。
         let need_rebuild = {
             let g = state.ctc.lock().unwrap();
-            g.as_ref().map(|e| e.entries.len() != cat.augments.len()).unwrap_or(true)
+            let gen = state.catalog_gen.load(std::sync::atomic::Ordering::SeqCst);
+            g.as_ref().map(|(_, built)| *built != gen).unwrap_or(true)
         };
         if need_rebuild {
             let t0 = Instant::now();
             let enc = crate::ctc::CatalogEncoder::build(&engine.keys(), &cat);
             log::info!("CTC 目录索引已重建：{} 条候选 / {}ms", enc.entries.len(), t0.elapsed().as_millis());
-            *state.ctc.lock().unwrap() = Some(Arc::new(enc));
+            let gen = state.catalog_gen.load(std::sync::atomic::Ordering::SeqCst);
+            *state.ctc.lock().unwrap() = Some((Arc::new(enc), gen));
         }
-        let ctc_enc = state.ctc.lock().unwrap().clone();
+        let ctc_enc = state.ctc.lock().unwrap().as_ref().map(|(e, _)| e.clone());
         let mut ctc_ms_total = 0f64;
         for c in &crops {
             let p = preprocess(&c.img, None);
@@ -1403,6 +1494,20 @@ fn run_cycle(app: &tauri::AppHandle, state: &Shared, s: &Settings, force: bool) 
         let _ = app.emit_to("overlay", "recommendations", &rec);
     }
     if visible {
+        // 本轮第一次上屏：把「检测到成排卡位 → 浮层出现」的端到端延迟打进日志。
+        // 每轮只记一条，量的是首帧响应而不是后续刷新的跟随速度。
+        let first_ms = {
+            let mut e = state.engine.lock().unwrap();
+            if e.offer_latency_logged {
+                None
+            } else {
+                e.offer_latency_logged = true;
+                e.offer_seen_at.map(|t| t.elapsed().as_millis())
+            }
+        };
+        if let Some(ms) = first_ms {
+            log::info!("本轮海克斯首次上屏：自检测到成排卡位起 {}ms", ms);
+        }
         if let Err(err) = show_at(app, ax, ay, game_scale, s, centers.as_deref()) {
             log::warn!("显示叠加层失败: {}", err);
         }
@@ -1683,7 +1788,7 @@ fn reread_shifted(
             .ctc
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().and_then(|enc| enc.score(&r.logp, r.classes, CTC_MIN_LL)))
+            .and_then(|g| g.as_ref().and_then(|(enc, _)| enc.score(&r.logp, r.classes, CTC_MIN_LL)))
             .map(|c| to_match_result(c, &text, r.confidence));
         let fuzzy = if plausible_text(&text) { match_augment(&text, r.confidence, cat, s.match_cutoff) } else { None };
         let m = match (ctc_m, fuzzy) {
@@ -1845,7 +1950,15 @@ pub fn warm_up(app: &tauri::AppHandle) {
         if g.is_none() {
             let dll = crate::config::resolve_ort_dll();
             match crate::locator::Detector::open(&model, dll.as_deref()) {
-                Ok(d) => {
+                Ok(mut d) => {
+                    // 只 open 会话不够：ORT 第一次真正推理还要分配 arena、挑 kernel、
+                    // 建 memory pattern，这部分开销原本全落在第一个海克斯上。
+                    // 这里喂一张假图把整条推理路径走一遍（letterbox + 512×512 前向）。
+                    let t = Instant::now();
+                    match d.centers(&dummy_rgb(1280, 720)) {
+                        Ok(n) => log::info!("预热：检测器 dummy 推理完成（{} 个点）/ {}ms", n.len(), t.elapsed().as_millis()),
+                        Err(e) => log::warn!("预热：检测器 dummy 推理失败（不影响后续）: {e}"),
+                    }
                     *g = Some(d);
                     log::info!("预热：卡牌检测器已加载");
                 }
@@ -1859,7 +1972,15 @@ pub fn warm_up(app: &tauri::AppHandle) {
         let mut g = state.ocr.lock().unwrap();
         if g.is_none() {
             match load_engine() {
-                Ok(e) => {
+                Ok(mut e) => {
+                    // 同理：跑一张 400×88 的假图（与真实裁剪同尺寸，输入 shape 一致，
+                    // arena 分配才真的复用得上）。
+                    let t = Instant::now();
+                    let p = preprocess(&dummy_rgb(400, 88), None);
+                    match e.recognize(&p) {
+                        Ok(_) => log::info!("预热：OCR dummy 推理完成 / {}ms", t.elapsed().as_millis()),
+                        Err(err) => log::warn!("预热：OCR dummy 推理失败（不影响后续）: {err}"),
+                    }
                     *g = Some(e);
                     log::info!("预热：OCR 引擎已加载");
                 }
@@ -1879,10 +2000,29 @@ pub fn warm_up(app: &tauri::AppHandle) {
             let t = Instant::now();
             let enc = crate::ctc::CatalogEncoder::build(&keys, &cat);
             log::info!("预热：CTC 索引 {} 条 / {}ms", enc.entries.len(), t.elapsed().as_millis());
-            *state.ctc.lock().unwrap() = Some(Arc::new(enc));
+            // 记下建索引时的目录代次：启动的数据更新随后换了目录的话，
+            // 第一个识别周期会按代次发现「索引是旧的」并重建，不会拿旧名字去打分。
+            let gen = state.catalog_gen.load(std::sync::atomic::Ordering::SeqCst);
+            *state.ctc.lock().unwrap() = Some((Arc::new(enc), gen));
         }
     }
     let _ = s;
+}
+
+/// 预热用的假图：中灰底 + 一条横向亮带，让 letterbox / 预处理 / 推理走完整路径。
+fn dummy_rgb(w: u32, h: u32) -> crate::capture::RgbImage {
+    let mut data = vec![96u8; (w as usize) * (h as usize) * 3];
+    let y0 = h / 2 - (h / 8).min(h / 2);
+    let y1 = (h / 2 + (h / 8)).min(h);
+    for y in y0..y1 {
+        for x in 0..w {
+            let i = ((y * w + x) * 3) as usize;
+            data[i] = 220;
+            data[i + 1] = 220;
+            data[i + 2] = 220;
+        }
+    }
+    crate::capture::RgbImage { width: w, height: h, data }
 }
 
 fn load_engine() -> Result<OcrEngine> {
@@ -1948,6 +2088,9 @@ fn ensure_hero_items(app: &tauri::AppHandle, hero: u64) {
                         *guard = Some(std::sync::Arc::new(cat));
                     }
                 }
+                // 目录换了：代次 +1，CTC 索引下次按需重建（实测 0ms，且只是补出装，
+                // 符文名没变，重建是无害的）。
+                st.catalog_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 log::info!("英雄 #{} 的 Hexdata 出装已补齐", hero);
             }
             Ok(_) => log::warn!("英雄 #{} 的 Hexdata 页面没有装备表", hero),
@@ -2346,6 +2489,17 @@ fn chrono_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 预热用的假图必须和真实裁剪同尺寸：OCR 输入是 [-1,3,48,-1]，宽度不同
+    /// 落到的 arena / memory pattern 也不同，尺寸对不上预热就白做了。
+    #[test]
+    fn dummy_image_matches_real_crop_shape() {
+        let img = dummy_rgb(400, 88);
+        assert_eq!(img.data.len(), 400 * 88 * 3);
+        let p = preprocess(&img, None);
+        assert_eq!(p.height, crate::preprocess::MODEL_HEIGHT);
+        assert!(p.width > 0);
+    }
 
     /// 回归：出装窗与海克斯推荐必须拿到同一个英雄。
     /// 历史 bug 是推荐侧写成 manual.or(detected)，残留手选 #4 覆盖了实时识别的 #42。

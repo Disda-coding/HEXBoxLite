@@ -34,9 +34,16 @@ use tauri::{Emitter, Manager};
 pub struct AppState {
     pub settings: Mutex<Settings>,
     pub catalog: Mutex<Option<Arc<catalog::Catalog>>>,
+    /// 目录代次：每次换目录 +1。CTC 索引按它判断自己是不是给旧目录建的。
+    ///
+    /// 以前靠「候选条数 ≠ 目录条数」判断，目录里改了名字但条数不变时索引会一直是旧的，
+    /// 预热和启动时的数据更新又是并发的，预热很可能拿到旧目录（实测预热建了 277 条、
+    /// 目录是 278 条，首个识别周期被迫在关键路径上重建）。
+    pub catalog_gen: std::sync::atomic::AtomicU64,
     pub ocr: Mutex<Option<ocr::OcrEngine>>,
-    /// CTC 目录打分索引：按 OCR 字典把符文目录编码一次，每帧只做 DP
-    pub ctc: Mutex<Option<Arc<ctc::CatalogEncoder>>>,
+    /// CTC 目录打分索引：按 OCR 字典把符文目录编码一次，每帧只做 DP。
+    /// 第二个元素是建索引时的目录代次。
+    pub ctc: Mutex<Option<(Arc<ctc::CatalogEncoder>, u64)>>,
     /// 卡牌中心检测器（可选，本机存在 HexBox 的 own-card-detector.onnx 时才启用）
     pub detector: Mutex<Option<locator::Detector>>,
     pub engine: Mutex<pipeline::Engine>,
@@ -57,6 +64,13 @@ impl AppState {
                 l.drain(0..drain);
             }
         }
+    }
+
+    /// 换目录的唯一入口：存 Arc 并把代次 +1。
+    /// 任何绕过它直接写 `catalog` 字段的地方都会让 CTC 索引误判成「还是新的」。
+    pub fn install_catalog(&self, c: catalog::Catalog) {
+        self.catalog_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *self.catalog.lock().unwrap() = Some(Arc::new(c));
     }
 }
 
@@ -93,6 +107,7 @@ pub fn run() -> Result<()> {
     let state = Arc::new(AppState {
         settings: Mutex::new(settings),
         catalog: Mutex::new(None),
+        catalog_gen: std::sync::atomic::AtomicU64::new(0),
         ocr: Mutex::new(None),
         ctc: Mutex::new(None),
         detector: Mutex::new(None),
@@ -111,7 +126,7 @@ pub fn run() -> Result<()> {
         match catalog::Catalog::load(&dir) {
             Ok(c) => {
                 state.log(format!("已加载目录：{} 符文 / {} 英雄 / patch {}", c.augments.len(), c.champions.len(), c.meta.patch));
-                *state.catalog.lock().unwrap() = Some(Arc::new(c));
+                state.install_catalog(c);
             }
             Err(_) => state.log("本地无数据目录，请点击「更新数据」".into()),
         }
@@ -134,6 +149,7 @@ pub fn run() -> Result<()> {
             }
 
             pipeline::create_overlay(app.handle())?;
+            pipeline::prewarm_overlay(app.handle());
             pipeline::create_gear(app.handle())?;
             picker::create_picker(app.handle())?;
             // 调试/自测：--picker-preview 启动后直接把浮层亮出来
@@ -729,7 +745,7 @@ fn auto_check_sources(app: &tauri::AppHandle) {
     match catalog::Catalog::load(&dir) {
         Ok(c) => {
             shared.log(format!("载入目录：patch {} / ResG {} / Hexdata {}", c.meta.patch, c.meta.resg_version, c.meta.hexdata_build));
-            *shared.catalog.lock().unwrap() = Some(Arc::new(c));
+            shared.install_catalog(c);
         }
         Err(e) => shared.log(format!("磁盘目录读取失败（沿用内存数据）：{:#}", e)),
     }
@@ -792,7 +808,7 @@ fn auto_check_sources(app: &tauri::AppHandle) {
     match result {
         Ok(Ok(c)) => {
             shared.log(format!("目录已更新：{} 符文 / {} 英雄", c.augments.len(), c.champions.len()));
-            *shared.catalog.lock().unwrap() = Some(Arc::new(c));
+            shared.install_catalog(c);
             set_check(app, &shared, serde_json::json!({
                 "phase": "updated", "checked_at": now_stamp(),
                 "remote_resg": remote_resg, "remote_hexdata": remote_hexdata,
@@ -851,7 +867,7 @@ fn refresh_data(app: tauri::AppHandle, state: tauri::State<'_, Shared>) -> Resul
         match result {
             Ok(Ok(c)) => {
                 st.log(format!("目录构建成功：{} 符文 / {} 英雄", c.augments.len(), c.champions.len()));
-                *state.catalog.lock().unwrap() = Some(Arc::new(c));
+                st.install_catalog(c);
             }
             Ok(Err(e)) => st.log(format!("目录构建失败: {:#}", e)),
             Err(_) => st.log("目录构建过程中发生 panic".into()),
